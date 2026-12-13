@@ -1,9 +1,15 @@
 # KD Music for Android
 
-**KD Music** (`kdmusic-android`) — a fully-Rust YouTube Music player for Android.
-No Electron, no WebView, no Java/Kotlin: `egui` + InnerTube in pure Rust.
-The APK is a plain `android.app.NativeActivity` loading `libytmusic.so`;
-the crate exports `android_main` (see `src/lib.rs`).
+**KD Music** (`kdmusic-android`) — a native YouTube Music player for Android
+built on the fastest proven mobile stack: **Rust core + Jetpack Compose
+UI**, connected via **UniFFI**. All heavy work (InnerTube parsing, stream
+resolution, downloads, the Jam/Listen-Together protocol) lives in the
+Rust core (`kdcore/`, `libkdcore.so`); the Kotlin/Compose side owns the
+native UI, `android.media.MediaPlayer` playback and the foreground
+media service. Calls across the boundary are batched high-level
+commands returning complete JSON payloads — never per-row/per-frame.
+(v0.1–v0.5 were a fully-Rust `egui`/NativeActivity build; that code
+remains as an alternative desktop/dev build via `build-egui.sh`.)
 
 > Desktop sibling: [KD Music](https://github.com/sudu-mahaththaya/kdmusic)
 > (native Linux desktop client, forked from
@@ -12,30 +18,30 @@ the crate exports `android_main` (see `src/lib.rs`).
 > with the desktop app.
 
 ```sh
-./build-apk.sh                      # needs Android SDK + NDK + a JDK (for signing)
-adb install -r dist/ytmusic-android.apk
+./build-apk.sh                      # needs Android SDK + NDK + JDK 17 + Gradle 8.9+
+adb install -r dist/kdmusic-android.apk
 # …or download the APK from GitHub Releases and side-load it (debug-signed).
-cargo run                           # same UI in a phone-sized desktop window
-cargo test                          # core parsing/resolution tests
+cargo test --manifest-path kdcore/Cargo.toml   # Rust core tests
 ```
 
-## Features (v0.5.0)
+## Features (v0.6.0)
 
 - Home cards + quick picks, Explore moods/genres (upstream `moods()` ports)
 - Search with **Songs / Albums / Playlists / Artists** filters; album,
   playlist and artist pages open to their tracks (header artist/cover
   fill album rows, which carry neither)
-- Progressive ranged AAC playback (256 KB `Range:` fetches, moov-aware),
-  seek, volume, durations from the decoder
+- Native AAC streaming playback (Rust resolves the visionOS URL,
+  `MediaPlayer` streams it), seek, durations, gapless-ish queue advance
 - Queue: play next / add to queue / remove, shuffle + repeat (off/all/one),
   auto-advance, **Start radio** (`RDAMVM<videoId>` watch-next panel)
 - **Lyrics**: LRCLib time-synced lines highlighted by playback position,
   falling back to YouTube Music's own plain lyrics tab
 - **Downloads**: row menu → Download saves the AAC file to app-private
   storage; Downloads tab lists, plays (instant, offline) and deletes them
-- **Background playback**: foreground media service with a framework
-  `MediaSession` — lockscreen/shade shows the track with prev/play/next,
-  playback and auto-advance continue with the screen off
+- **Background playback**: Kotlin foreground media service with a
+  framework `MediaSession` + media notification + wakelock — lockscreen/
+  shade shows the track with prev/play/next, playback and auto-advance
+  continue with the screen off
 - **Playback speed** (0.75×–2×) and **sleep timer** on the player screen
 - **Listen Together (Jam)** — host a room by 6-char code or join one:
   shared queue/playback synced by the host, room chat, guest control and
@@ -52,49 +58,48 @@ binary crate, GPL-3.0):
 | Transport | `ytmapi.rs`: scrapes `ytcfg` for client version + visitor data, anonymous-or-signed-in WEB_REMIX calls | `core.rs`: anonymous-only subset (no cookies/SAPISID, no keyring) |
 | Parsing | `ytm.rs` (5.6k lines): home/search/playlist/album/artist/library shelves → `model::Track` | `core.rs`: `list_item`/`two_row_song` reduced; home = tree-walk collecting rows/cards, de-duped |
 | Stream resolution | `innertube.rs`: visionOS client → plain URLs, picks Opus 251 / AAC 140, original-language track via `xtags` | `core.rs`: same visionOS pick, AAC 140/139 only (see below) |
-| Playback | `stream.rs` + `opus.rs` + `audio.rs`: progressive/range streaming decoder feeding a rodio thread, gapless/crossfade/EQ | `streaming.rs`: ranged MP4 source (256 KB chunks, cached) → rodio/Symphonia decoder → cpal (AAudio on Android); `player.rs` is the output handle |
-| Concurrency | `backend.rs`: tokio runtime thread, `Req`/`Resp` channels drained per frame | `app.rs`: same pattern, two small threads |
-| UI | `ui/` (~60 files): sidebar, player bar, now-playing, themes, mini-player… | `app.rs`: bottom nav (Home/Search/Downloads/Player, Morphe-inspired), mini-player, now-playing with transport + queue + lyrics + speed/sleep, card home. Phone layout, mobile-first. |
+| Playback | `stream.rs` + `opus.rs` + `audio.rs`: progressive/range streaming decoder feeding a rodio thread, gapless/crossfade/EQ | Rust resolves the AAC URL (`core::aac_stream`); Android `MediaPlayer` streams/decodes natively; queue/shuffle/repeat/speed/sleep logic in Kotlin `PlayerEngine` |
+| Concurrency | `backend.rs`: tokio runtime thread, `Req`/`Resp` channels drained per frame | Rust core holds one multi-thread tokio runtime; Kotlin calls it from `Dispatchers.IO` (batched JSON), Jam polls events every 250 ms |
+| UI | `ui/` (~60 files): sidebar, player bar, now-playing, themes, mini-player… | Jetpack Compose (`android-app/`): KD navy/blue/pink theme (`#0B1220`/`#2563EB`/`#FF5C8A`), bottom nav Home/Search/Downloads/Jam/Player, mini-player, now-playing with transport + queue + lyrics + speed/sleep, card home |
 
 Deliberately **not** ported (desktop-only or out of scope): sign-in
 (WebKitGTK `wry` + keyring — meaningless on Android without a browser
 flow; library/liked features need it), videos (`openh264`),
 themes, tray, Spotify transfer, scrobbling,
 Chromecast/AirPlay, updater, node/yt-dlp fallbacks. Downloads and
-background playback/MediSession notifications *are* ported (above);
-the Android service is a small build-generated framework stub
-(`PlaybackService` in `build-apk.sh`) that only handles the
-notification/MediaSession/wakelock, all logic stays in Rust.
+background playback/MediaSession notifications *are* ported (above).
 
 **Why AAC-only:** upstream prefers Opus 251 (WebM) decoded by its own
-`opus.rs` source wrapper. rodio/Symphonia decodes MP4 AAC out of the box,
-so this client asks visionOS for itag 140 (128 kbps) then 139 — slightly
-lower ceiling, one dependency instead of a custom opus pipeline. Porting
+`opus.rs` source wrapper. Android's `MediaPlayer` decodes MP4 AAC
+natively, so this client asks visionOS for itag 140 (128 kbps) then
+139 — slightly lower ceiling, no custom opus pipeline. Porting
 `opus.rs` is the obvious quality upgrade.
 
 ## Layout
 
 ```
-Cargo.toml          eframe/egui 0.37 (same as upstream), rustls reqwest, rodio
-src/lib.rs          android_main (NativeActivity entry) + module tree
-src/main.rs         desktop dev binary (same app, phone-sized window)
+kdcore/             Rust core crate (libkdcore.so): reuses src/core.rs +
+                    src/jam.rs via #[path], exposes them over UniFFI (ffi.rs)
+android-app/        Jetpack Compose app (Gradle): MainActivity screens,
+                    PlayerEngine (MediaPlayer), PlaybackService (MediaSession),
+                    JamController, uniffi/kdcore generated Kotlin bindings
 src/core.rs         InnerTube client + parsers + stream picking (+tests)
-src/streaming.rs    ranged MP4 source for progressive playback
-src/player.rs       rodio/cpal output
-src/app.rs          egui UI + backend threads
-AndroidManifest.xml NativeActivity, INTERNET, minSdk 26 (AAudio)
-build-apk.sh        cargo (NDK clang) → aapt2 → zipalign → apksigner
+src/jam.rs          Listen Together protocol (host/guest, chat, roles)
+src/app.rs          legacy egui UI (v0.5 and earlier; desktop dev build)
+build-apk.sh        cargo kdcore (NDK clang, 3 ABIs) → Gradle assembleRelease
+build-egui.sh       previous fully-Rust egui/NativeActivity APK builder
 ```
 
 ## Building the APK
 
 `build-apk.sh` needs: `rustup target add aarch64-linux-android
 armv7-linux-androideabi x86_64-linux-android`, an Android SDK with
-`platforms;android-35` + `build-tools;35.0.0` + an NDK, and any JDK 17+
-(for `keytool`/`apksigner`). It builds all three ABIs into one APK,
-links the manifest with `aapt2`, stores the `.so` files uncompressed,
-aligns and debug-signs. Set `ABIS=aarch64-linux-android` for a faster
-arm64-only build. Nothing downloads app code at build time beyond crates.
+`platforms;android-35` + an NDK, JDK 17+, and Gradle 8.9+ (`GRADLE=`
+override supported). It cargo-builds `libkdcore.so` for all three ABIs
+into `jniLibs/`, then runs Gradle `assembleRelease`, signing with the
+stable key in `dist/keys/` so updates install over previous builds.
+The UniFFI Kotlin bindings are generated from the Rust metadata:
+`kdcore-bindgen` (host binary in `kdcore/src/bin/`).
 
 ## Verified on device (Galaxy A16 5G, SM-A166P, Android 16)
 
@@ -117,13 +122,8 @@ arm64-only build. Nothing downloads app code at build time beyond crates.
 
 - Signed-out only (no library/liked songs without sign-in);
   AAC itags only (no Opus pipeline)
-- Shade/lockscreen media buttons are applied on the app's next frame
-  poll, so a command issued while the UI is fully paused lands when
-  the UI next renders
-- First sound after a tap takes ~10–35 s depending on network/track
-  (ranged streaming start, not a full download)
-- Android Back is not intercepted by the winit/NativeActivity stack
-  on tested devices — navigate with the bottom bar; exit via Home gesture
+- First sound after a tap depends on network/track (stream start,
+  not a full download)
 - Debug-signed side-load APK; no Play Store listing yet
 
 ## Licence
