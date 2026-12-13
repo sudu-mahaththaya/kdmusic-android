@@ -1,6 +1,6 @@
 [package]
 name = "ytmusic-android"
-version = "0.2.0"
+version = "0.2.2"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Fully-Rust Android YouTube Music player (sub-project of ytm-rs/KD Music), signed-out MVP"
@@ -17,13 +17,14 @@ name = "ytmusic-android"
 path = "src/main.rs"
 
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 anyhow = "1.0.104"
 base64 = "0.22.1"
 crossbeam-channel = "0.5.17"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "system_fonts", "links", "clipboard", "persistence", "wayland", "x11"] }
 # default-features off: egui's default `accesskit` feature makes eframe
 # refuse to compile for android-native-activity (accesskit needs game-activity).
-egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 log = "0.4.34"
 env_logger = { version = "0.11.11", default-features = false, features = ["humantime"] }

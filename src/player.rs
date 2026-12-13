@@ -31,6 +31,14 @@ impl PlayerHandle {
         }
     }
 
+    pub fn play_decoder<R>(&mut self, dec: rodio::Decoder<R>) -> Result<(), String>
+    where R: std::io::Read + std::io::Seek + Send + Sync + 'static {
+        self.player.stop();
+        self.player.append(dec);
+        self.player.play();
+        Ok(())
+    }
+
     pub fn play_bytes(&mut self, bytes: Vec<u8>) -> Result<(), String> {
         self.player.stop();
         match Decoder::new(Cursor::new(bytes)) {
@@ -43,6 +51,7 @@ impl PlayerHandle {
         }
     }
 
+    pub fn pause(&self) { self.player.pause(); }
     pub fn toggle(&self) {
         if self.player.is_paused() { self.player.play(); } else { self.player.pause(); }
     }

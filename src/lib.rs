@@ -4,6 +4,7 @@
 pub mod app;
 pub mod core;
 pub mod player;
+pub mod streaming;
 
 /// Entry point for android.app.NativeActivity: the framework loads
 /// libytmusic.so and calls `android_main` with the AndroidApp handle.

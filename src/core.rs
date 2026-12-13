@@ -221,11 +221,15 @@ fn parse_duration(s: &str) -> Option<u32> {
 }
 
 fn biggest_thumb(r: &Value) -> Option<String> {
-    // musicThumbnailRenderer.thumbnail.thumbnails[]
-    let thumbs = arr(&r["thumbnail"]["musicThumbnailRenderer"]["thumbnails"]);
+    // Real shapes: thumbnail.musicThumbnailRenderer.thumbnail.thumbnails[]
+    // (search rows), thumbnailRenderer.thumbnail.thumbnails[] (cards),
+    // thumbnail.thumbnails[] (panel rows).
+    let thumbs = arr(&r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]);
     thumbs.iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned))
         .or_else(|| arr(&r["thumbnail"]["thumbnails"]).iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned)))
         .or_else(|| arr(&r["thumbnailRenderer"]["thumbnail"]["thumbnails"]).iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned)))
+        .or_else(|| arr(&r["thumbnail"]["musicThumbnailRenderer"]["thumbnails"]).iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned)))
+        .or_else(|| arr(&r["thumbnailRenderer"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]).iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned)))
 }
 
 /// One song row: upstream `ytm::list_item`, reduced. Column 1 is

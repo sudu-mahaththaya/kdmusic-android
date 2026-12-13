@@ -23,7 +23,7 @@ fn main() {
 
         let hits = c.search_songs("daft punk one more time").await.expect("search");
         println!("SEARCH {} tracks", hits.len());
-        for t in hits.iter().take(2) { println!("  {} — {} [{:?}]", t.title, t.artist_line(), t.duration); }
+        for t in hits.iter().take(2) { println!("  {} — {} [{:?}] thumb={:?}", t.title, t.artist_line(), t.duration, t.thumb); }
         let track = track.or_else(|| hits.first().cloned()).expect("a track anywhere");
 
         let s = c.aac_stream(&track.id).await.expect("aac_stream");
@@ -38,3 +38,4 @@ fn main() {
         println!("LIVE_SMOKE_OK");
     });
 }
+
