@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.kdmusic.ytmusic"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <!-- NativeActivity apps are normally minSdk 18+; AAudio (rodio/cpal
+         output) needs API 26, so that is the floor. -->
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <application android:label="KD Music" android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- The framework's built-in activity: loads libytmusic.so and calls
+             its android_main. No app Java/Kotlin classes exist in this APK. -->
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="ytmusic" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

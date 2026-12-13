@@ -1,0 +1,48 @@
+[package]
+name = "ytmusic-android"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Fully-Rust Android YouTube Music player (sub-project of ytm-rs/KD Music), signed-out MVP"
+repository = "https://github.com/grapedjuice/ytm-rs"
+
+# The Android entry point is `android_main` in libytmusic.so, loaded by the
+# framework's built-in android.app.NativeActivity — no Java/Kotlin anywhere.
+[lib]
+name = "ytmusic"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "ytmusic-android"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+base64 = "0.22.1"
+crossbeam-channel = "0.5.17"
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "system_fonts", "links", "clipboard", "persistence", "wayland", "x11"] }
+# default-features off: egui's default `accesskit` feature makes eframe
+# refuse to compile for android-native-activity (accesskit needs game-activity).
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+log = "0.4.34"
+env_logger = { version = "0.11.11", default-features = false, features = ["humantime"] }
+# AAC (itag 140/139) only: Symphonia in rodio decodes MP4/AAC. Opus-in-WebM needs
+# upstream's custom OpusSource (upstream/src/opus.rs) — see README "Not ported".
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "symphonia-aac", "symphonia-isomp4", "symphonia-mp3"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json", "blocking"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }
+winit = "0.30"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
