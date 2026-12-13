@@ -41,6 +41,7 @@ pub struct Card {
     pub title: String,
     pub subtitle: String,
     pub browse_id: String,
+    pub thumb: Option<String>,
 }
 
 #[derive(Clone)]
@@ -149,12 +150,22 @@ impl Client {
         pick_aac(&resp, video_id).context("visionOS player")
     }
 
+    /// Download with byte progress (downloaded, total-or-0) for buffering UI.
+    pub async fn fetch_stream_progress<F: FnMut(u64, u64)>(&self, stream: &Stream, mut on_progress: F) -> Result<Vec<u8>> {
+        let mut resp = self.http.get(&stream.url).header("User-Agent", VISIONOS_UA)
+            .timeout(Duration::from_secs(300)).send().await?.error_for_status()?;
+        let total = resp.content_length().unwrap_or(stream.size);
+        let mut out = Vec::with_capacity(total as usize);
+        while let Some(chunk) = resp.chunk().await? {
+            out.extend_from_slice(&chunk);
+            on_progress(out.len() as u64, total);
+        }
+        Ok(out)
+    }
+
     /// Download a resolved stream's bytes (preview-able by rodio's decoder).
     pub async fn fetch_stream(&self, stream: &Stream) -> Result<Vec<u8>> {
-        let bytes = self.http.get(&stream.url).header("User-Agent", VISIONOS_UA)
-            .timeout(Duration::from_secs(300)).send().await?.error_for_status()?
-            .bytes().await?;
-        Ok(bytes.to_vec())
+        self.fetch_stream_progress(stream, |_, _| {}).await
     }
 }
 
@@ -214,6 +225,7 @@ fn biggest_thumb(r: &Value) -> Option<String> {
     let thumbs = arr(&r["thumbnail"]["musicThumbnailRenderer"]["thumbnails"]);
     thumbs.iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned))
         .or_else(|| arr(&r["thumbnail"]["thumbnails"]).iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned)))
+        .or_else(|| arr(&r["thumbnailRenderer"]["thumbnail"]["thumbnails"]).iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned)))
 }
 
 /// One song row: upstream `ytm::list_item`, reduced. Column 1 is
@@ -283,6 +295,7 @@ fn two_row_card(r: &Value) -> Option<Card> {
         title: text(&r["title"])?,
         subtitle: runs(&r["subtitle"]).iter().filter_map(|x| x["text"].as_str()).collect(),
         browse_id,
+        thumb: biggest_thumb(r),
     })
 }
 
