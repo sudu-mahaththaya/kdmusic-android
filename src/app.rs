@@ -24,16 +24,42 @@ const SUBTEXT: egui::Color32 = egui::Color32::from_rgb(0x9A, 0xA7, 0xB4);
 const TOP_PAD: f32 = if cfg!(target_os = "android") { 52.0 } else { 10.0 };
 const BOTTOM_PAD: f32 = if cfg!(target_os = "android") { 18.0 } else { 4.0 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind { Songs, Albums, Playlists, Artists }
+
+impl SearchKind {
+    fn params(self) -> &'static str {
+        match self {
+            SearchKind::Songs => crate::core::SONGS_PARAMS,
+            SearchKind::Albums => crate::core::ALBUMS_PARAMS,
+            SearchKind::Playlists => crate::core::PLAYLISTS_PARAMS,
+            SearchKind::Artists => crate::core::ARTISTS_PARAMS,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self { SearchKind::Songs => "Songs", SearchKind::Albums => "Albums", SearchKind::Playlists => "Playlists", SearchKind::Artists => "Artists" }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Req {
     Home,
-    Search(String),
+    Search(String, SearchKind),
     Playlist(String),
+    Radio(String),
+    Lyrics(Track),
+    Moods,
+    Mood(String, String),
 }
 
 pub enum Resp {
     Tracks(Vec<Track>),
     Cards(Vec<Card>),
+    SearchCards(Vec<Card>),
+    MoodCards(String, Vec<Card>),
+    RadioTracks(Vec<Track>),
+    Lyrics(String, Vec<(Option<f32>, String)>),
+    Moods(Vec<(String, Vec<(String, String)>)>),
     StreamReady(usize, rodio::Decoder<crate::streaming::RangedSource>),
     /// (queue index, fraction 0..1; >1.0 = indeterminate)
     Progress(usize, f32),
@@ -58,9 +84,37 @@ fn spawn_backend(tx: Sender<Resp>, rx: Receiver<Req>) {
                         Ok(t) => { let _ = tx.send(Resp::Tracks(t)); }
                         Err(e) => { let _ = tx.send(Resp::Error(format!("Playlist: {e:#}"))); }
                     },
-                    Req::Search(q) => match client.search_songs(&q).await {
-                        Ok(t) => { let _ = tx.send(Resp::Tracks(t)); }
-                        Err(e) => { let _ = tx.send(Resp::Error(format!("Search: {e:#}"))); }
+                    Req::Search(q, kind) => {
+                        if kind == SearchKind::Songs {
+                            match client.search_songs(&q).await {
+                                Ok(t) => { let _ = tx.send(Resp::Tracks(t)); }
+                                Err(e) => { let _ = tx.send(Resp::Error(format!("Search: {e:#}"))); }
+                            }
+                        } else {
+                            match client.search_filter(&q, kind.params()).await {
+                                Ok(v) => { let _ = tx.send(Resp::SearchCards(crate::core::search_cards(&v))); }
+                                Err(e) => { let _ = tx.send(Resp::Error(format!("Search: {e:#}"))); }
+                            }
+                        }
+                    }
+                    Req::Radio(id) => match client.radio_tracks(&id).await {
+                        Ok(t) => { let _ = tx.send(Resp::RadioTracks(t)); }
+                        Err(e) => { let _ = tx.send(Resp::Error(format!("Radio: {e:#}"))); }
+                    },
+                    Req::Lyrics(track) => {
+                        let id = track.id.clone();
+                        match client.lyrics(&track).await {
+                            Ok(lines) => { let _ = tx.send(Resp::Lyrics(id, lines)); }
+                            Err(e) => { let _ = tx.send(Resp::Error(format!("Lyrics: {e:#}"))); }
+                        }
+                    }
+                    Req::Moods => match client.moods().await {
+                        Ok(m) => { let _ = tx.send(Resp::Moods(m)); }
+                        Err(e) => { let _ = tx.send(Resp::Error(format!("Explore: {e:#}"))); }
+                    },
+                    Req::Mood(params, title) => match client.mood_cards(&params).await {
+                        Ok(c) => { let _ = tx.send(Resp::MoodCards(title, c)); }
+                        Err(e) => { let _ = tx.send(Resp::Error(format!("Explore: {e:#}"))); }
                     },
                 }
             }
@@ -103,6 +157,13 @@ thread_local! {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab { Home, Search, Player }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeat { Off, All, One }
+
+/// What a tap on a song row asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowAct { None, Play, Menu, Remove }
+
 pub struct App {
     req_tx: Sender<Req>,
     play_tx: Sender<PlayReq>,
@@ -127,6 +188,20 @@ pub struct App {
     volume: f32,
     seek_drag: Option<f32>,
     was_playing: bool,
+    // v0.3 features
+    search_kind: SearchKind,
+    searched: bool,
+    search_cards: Vec<Card>,
+    cards_title: Option<String>,
+    moods: Vec<(String, Vec<(String, String)>)>,
+    menu_track: Option<Track>,
+    repeat: Repeat,
+    shuffle: bool,
+    show_lyrics: bool,
+    lyrics_for: Option<String>,
+    lyrics: Vec<(Option<f32>, String)>,
+    lyrics_loading: bool,
+    lyrics_cursor: Option<usize>,
 }
 
 fn fmt_dur(secs: f32) -> String {
@@ -157,9 +232,14 @@ impl App {
             loading: true, buffering: None, error: None, last_req: Some(Req::Home),
             queue: Vec::new(), qpos: None, now: None, stream_dur: None, pending_pause: false,
             player, volume: 0.8, seek_drag: None, was_playing: false,
+            search_kind: SearchKind::Songs, searched: false, search_cards: Vec::new(),
+            cards_title: None, moods: Vec::new(), menu_track: None,
+            repeat: Repeat::Off, shuffle: false,
+            show_lyrics: false, lyrics_for: None, lyrics: Vec::new(), lyrics_loading: false, lyrics_cursor: None,
         };
         if let Some(f) = &app.player.failed { app.error = Some(f.clone()); }
         let _ = app.req_tx.send(Req::Home);
+        let _ = app.req_tx.send(Req::Moods);
         app
     }
 
@@ -175,7 +255,38 @@ impl App {
         if q.is_empty() { return; }
         self.tab = Tab::Search;
         self.query = q.clone();
-        self.send_req(Req::Search(q));
+        self.searched = true;
+        self.search_cards.clear();
+        let kind = self.search_kind;
+        self.send_req(Req::Search(q, kind));
+    }
+
+    /// Insert after the current track (or start the queue with it).
+    fn play_next(&mut self, track: Track) {
+        match self.qpos {
+            Some(p) if self.now.is_some() => self.queue.insert(p + 1, track),
+            _ => { self.queue = vec![track.clone()]; self.play_queue(0, track); }
+        }
+        self.menu_track = None;
+    }
+
+    /// Append to the queue; with nothing queued, park it as the current
+    /// (paused, unstarted) track so ▶ in the player starts it.
+    fn add_to_queue(&mut self, track: Track) {
+        if self.now.is_none() {
+            self.queue = vec![track.clone()];
+            self.qpos = Some(0);
+            self.now = Some(track);
+            self.stream_dur = None;
+        } else {
+            self.queue.push(track);
+        }
+        self.menu_track = None;
+    }
+
+    fn start_radio(&mut self, track: Track) {
+        self.menu_track = None;
+        let _ = self.req_tx.send(Req::Radio(track.id));
     }
 
     /// Tap a row in the browse list: snapshot it as the queue and play.
@@ -189,6 +300,10 @@ impl App {
     fn play_queue(&mut self, idx: usize, track: Track) {
         self.stream_dur = None;
         self.pending_pause = false;
+        self.lyrics_for = None;
+        self.lyrics.clear();
+        self.lyrics_loading = false;
+        self.lyrics_cursor = None;
         self.qpos = Some(idx);
         self.now = Some(track.clone());
         self.buffering = Some((idx, 2.0));
@@ -199,28 +314,80 @@ impl App {
 
     /// Play/pause tap: while buffering, arm a pause that applies the
     /// moment the stream starts (otherwise the tap was silently lost).
+    /// With a parked (queued but unstarted) track, ▶ starts it.
     fn toggle_pause(&mut self) {
         if self.buffering.is_some() {
             self.pending_pause = !self.pending_pause;
+        } else if self.now.is_some() && self.player.finished() && !self.player.is_paused() {
+            if let Some(p) = self.qpos
+                && let Some(t) = self.queue.get(p).cloned() {
+                    self.play_queue(p, t);
+                }
         } else {
             self.player.toggle();
         }
     }
 
-    fn play_icon(&self) -> &'static str {
-        if self.pending_pause || (self.buffering.is_none() && self.player.is_paused()) { "▶" } else { "⏸" }
+    fn shuffle_pick(&self) -> Option<usize> {
+        let n = self.queue.len();
+        let p = self.qpos?;
+        if n < 2 { return None; }
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d.as_secs() as usize) ^ d.subsec_nanos() as usize).unwrap_or(0);
+        let mut i = seed % (n - 1);
+        if i >= p { i += 1; }
+        Some(i)
     }
 
-    fn next(&mut self) {
-        if let (Some(p), Some(t)) = (self.qpos, self.queue.get(self.qpos.unwrap_or(0) + 1).cloned()) {
-            let _ = p;
+    /// Advance the queue. Manual next respects shuffle/repeat-all wrap;
+    /// auto-advance at track end also honors repeat-one.
+    fn advance(&mut self, manual: bool) {
+        let Some(p) = self.qpos else { return };
+        if !manual && self.repeat == Repeat::One {
+            if let Some(t) = self.queue.get(p).cloned() { self.play_queue(p, t); }
+            return;
+        }
+        if self.shuffle
+            && let Some(i) = self.shuffle_pick()
+            && let Some(t) = self.queue.get(i).cloned() {
+                self.play_queue(i, t);
+                return;
+            }
+        if p + 1 < self.queue.len() {
+            let t = self.queue[p + 1].clone();
             self.play_queue(p + 1, t);
+        } else if self.repeat == Repeat::All && !self.queue.is_empty() {
+            let t = self.queue[0].clone();
+            self.play_queue(0, t);
         }
     }
 
+    fn play_icon(&self) -> &'static str {
+        let parked = self.now.is_some() && self.buffering.is_none() && self.player.finished() && !self.player.is_paused();
+        if self.pending_pause || parked || (self.buffering.is_none() && self.player.is_paused()) { "▶" } else { "⏸" }
+    }
+
+    fn next(&mut self) { self.advance(true); }
+
     fn prev(&mut self) {
-        if let Some(p) = self.qpos.filter(|&p| p > 0) {
-            if let Some(t) = self.queue.get(p - 1).cloned() { self.play_queue(p - 1, t); }
+        // Past 3s in, prev restarts the song (standard behaviour).
+        if self.buffering.is_none() && self.player.pos() > Duration::from_secs(3) {
+            self.player.seek(Duration::ZERO);
+            return;
+        }
+        if let Some(p) = self.qpos.filter(|&p| p > 0)
+            && let Some(t) = self.queue.get(p - 1).cloned() { self.play_queue(p - 1, t); }
+    }
+
+    fn remove_from_queue(&mut self, idx: usize) {
+        if idx >= self.queue.len() { return; }
+        self.queue.remove(idx);
+        if let Some(p) = self.qpos {
+            if idx < p { self.qpos = Some(p - 1); }
+            else if idx == p {
+                // Current removed (not offered in UI, but stay safe).
+                self.qpos = None; self.now = None; self.player.stop(); self.was_playing = false;
+            }
         }
     }
 
@@ -228,7 +395,28 @@ impl App {
         while let Ok(resp) = self.resp_rx.try_recv() {
             match resp {
                 Resp::Tracks(t) => { self.tracks = t; self.loading = false; }
-                Resp::Cards(c) => { self.cards = c; }
+                Resp::Cards(c) => { self.cards = c; self.cards_title = None; }
+                Resp::SearchCards(c) => { self.search_cards = c; self.loading = false; }
+                Resp::MoodCards(title, c) => { self.cards = c; self.cards_title = Some(title); self.loading = false; }
+                Resp::RadioTracks(t) => {
+                    if t.is_empty() {
+                        self.error = Some("Radio: no songs came back — try again".into());
+                    } else {
+                        let first = t[0].clone();
+                        self.queue = t;
+                        self.play_queue(0, first);
+                        self.tab = Tab::Player;
+                    }
+                }
+                Resp::Lyrics(id, lines) => {
+                    if self.now.as_ref().is_some_and(|n| n.id == id) {
+                        self.lyrics_for = Some(id);
+                        self.lyrics = lines;
+                        self.lyrics_loading = false;
+                        self.lyrics_cursor = None;
+                    }
+                }
+                Resp::Moods(m) => { self.moods = m; }
                 Resp::Progress(idx, frac) => { self.buffering = Some((idx, frac)); }
                 Resp::StreamReady(idx, dec) => {
                     if self.qpos == Some(idx) {
@@ -254,7 +442,7 @@ impl App {
             && self.player.finished() && !self.player.is_paused()
         {
             self.was_playing = false;
-            self.next();
+            self.advance(false);
         }
         ctx.request_repaint_after(Duration::from_millis(200));
     }
@@ -309,6 +497,18 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Android Back (arrives as Escape via winit): step back a tab,
+        // exit from Home. Scan raw events — `key_pressed` misses the
+        // back key on some winit/Android combos. Viewport Close is a
+        // no-op for NativeActivity, so exit the process directly.
+        let back = ui.input(|i| i.events.iter().any(|e| matches!(e,
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
+        if back {
+            match self.tab {
+                Tab::Player | Tab::Search => self.tab = Tab::Home,
+                Tab::Home => std::process::exit(0),
+            }
+        }
         self.poll(&ctx);
         self.upload_thumbs(&ctx);
 
@@ -419,7 +619,8 @@ impl App {
 
         let mut open_card: Option<String> = None;
         if !self.cards.is_empty() {
-            ui.label(egui::RichText::new("Jump back in").size(18.0).strong());
+            let heading = self.cards_title.clone().unwrap_or_else(|| "Jump back in".into());
+            ui.label(egui::RichText::new(heading).size(18.0).strong());
             ui.add_space(6.0);
             let cards = self.cards.clone();
             egui::ScrollArea::horizontal().id_salt("homecards").show(ui, |ui| {
@@ -454,6 +655,31 @@ impl App {
             ui.add_space(12.0);
         }
 
+        // Explore: mood/genre chips (first two groups) → category cards.
+        let mut open_mood: Option<(String, String)> = None;
+        if !self.moods.is_empty() {
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new("Explore").size(18.0).strong());
+            ui.add_space(6.0);
+            for (gtitle, chips) in self.moods.iter().take(2) {
+                ui.label(egui::RichText::new(gtitle.clone()).size(13.0).color(SUBTEXT));
+                ui.add_space(4.0);
+                egui::ScrollArea::horizontal().id_salt(format!("moods-{gtitle}")).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (ctitle, params) in chips {
+                            if ui.add(egui::Button::new(ctitle.clone()).fill(CARD_FILL).min_size(egui::vec2(0.0, 38.0))).clicked() {
+                                open_mood = Some((params.clone(), ctitle.clone()));
+                            }
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+            }
+        }
+        if let Some((params, title)) = open_mood {
+            self.send_req(Req::Mood(params, title));
+        }
+
         if self.tracks.is_empty() && !self.cards.is_empty() && !self.loading {
             ui.add_space(18.0);
             ui.vertical_centered(|ui| {
@@ -486,6 +712,23 @@ impl App {
                 .fill(ACCENT).min_size(egui::vec2(80.0, 44.0))).clicked() { go = true; }
         });
         ui.add_space(10.0);
+        // Filter chips: what kind of thing to search for.
+        let mut kind_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            for kind in [SearchKind::Songs, SearchKind::Albums, SearchKind::Playlists, SearchKind::Artists] {
+                let selected = self.search_kind == kind;
+                let (fill, txt) = if selected {
+                    (ACCENT, egui::RichText::new(kind.label()).strong().color(egui::Color32::BLACK))
+                } else {
+                    (CARD_FILL, egui::RichText::new(kind.label()).color(SUBTEXT))
+                };
+                if ui.add(egui::Button::new(txt).fill(fill).min_size(egui::vec2(0.0, 38.0))).clicked() && !selected {
+                    self.search_kind = kind;
+                    kind_changed = true;
+                }
+            }
+        });
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             for q in ["Top hits", "Lo-fi beats", "Workout energy", "Chill vibes", "Party hits", "Oldies gold", "New releases"] {
                 if ui.add(egui::Button::new(q).fill(CARD_FILL).min_size(egui::vec2(0.0, 36.0))).clicked() {
@@ -495,18 +738,66 @@ impl App {
             }
         });
         ui.add_space(10.0);
+        if kind_changed && self.searched && !self.query.trim().is_empty() { go = true; }
         if go {
             let q = self.query.clone();
             self.send_search(q);
         }
         if self.loading {
             ui.horizontal(|ui| { ui.spinner(); ui.label("Searching…"); });
-        } else if self.tracks.is_empty() {
-            empty_state(ui, "\u{1F50D}", "Find your next favourite", "Try a song, artist or mood above.");
+        } else if self.search_kind == SearchKind::Songs {
+            if !self.searched {
+                empty_state(ui, "\u{1F50D}", "Find your next favourite", "Try a song, artist or mood above.");
+            } else if self.tracks.is_empty() {
+                empty_state(ui, "♪", "No songs found", "Try different words, or another filter above.");
+            } else {
+                ui.label(egui::RichText::new(format!("Songs · {}", self.tracks.len())).size(16.0).strong().color(SUBTEXT));
+                ui.add_space(4.0);
+                if let Some(i) = self.track_list(ui, &self.tracks.clone()) { self.play_from_list(i); }
+            }
+        } else if self.search_cards.is_empty() {
+            if self.searched {
+                let title = format!("No {} found", self.search_kind.label().to_lowercase());
+                empty_state(ui, "♪", &title, "Try different words, or another filter above.");
+            } else {
+                empty_state(ui, "\u{1F50D}", "Find your next favourite", "Try a song, artist or mood above.");
+            }
         } else {
-            ui.label(egui::RichText::new(format!("Songs · {}", self.tracks.len())).size(16.0).strong().color(SUBTEXT));
-            ui.add_space(4.0);
-            if let Some(i) = self.track_list(ui, &self.tracks.clone()) { self.play_from_list(i); }
+            ui.label(egui::RichText::new(format!("{} · {}", self.search_kind.label(), self.search_cards.len())).size(16.0).strong().color(SUBTEXT));
+            ui.add_space(6.0);
+            let cards = self.search_cards.clone();
+            let mut open: Option<String> = None;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for c in &cards {
+                    let mut tapped = false;
+                    egui::Frame::new().fill(CARD_FILL).corner_radius(14.0).inner_margin(8.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let tex = c.thumb.clone().and_then(|u| self.thumb_for(u));
+                            match tex {
+                                Some(tex) => {
+                                    let r = ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), egui::vec2(56.0, 56.0))).corner_radius(10.0).sense(egui::Sense::click()));
+                                    if r.clicked() { tapped = true; }
+                                }
+                                None => { ui.add_sized([56.0, 56.0], egui::Label::new(egui::RichText::new("♪").size(24.0).color(SUBTEXT))); }
+                            }
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                let t = ui.add(egui::Label::new(egui::RichText::new(&c.title).size(15.0).strong()).sense(egui::Sense::click()).truncate());
+                                let st = ui.add(egui::Label::new(egui::RichText::new(&c.subtitle).size(13.0).color(SUBTEXT)).sense(egui::Sense::click()).truncate());
+                                if t.clicked() || st.clicked() { tapped = true; }
+                            });
+                        });
+                    });
+                    ui.add_space(6.0);
+                    if tapped { open = Some(c.browse_id.clone()); }
+                }
+            });
+            if let Some(id) = open {
+                self.queue.clear(); self.qpos = None;
+                self.send_req(Req::Playlist(id));
+                self.tab = Tab::Home;
+            }
         }
     }
 
@@ -527,7 +818,7 @@ impl App {
                 let tex = now.thumb.clone().and_then(|u| self.thumb_for(u));
                 match tex {
                     Some(tex) => {
-                        ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), egui::vec2(size, size))).corner_radius(20.0));
+                        ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), egui::vec2(size, size))).corner_radius(20.0).maintain_aspect_ratio(true));
                     }
                     None => {
                         egui::Frame::new().fill(CARD_FILL).corner_radius(20.0).show(ui, |ui| {
@@ -568,13 +859,25 @@ impl App {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let total = 64.0 + 76.0 + 64.0 + 16.0;
+                let total = 48.0 + 56.0 + 72.0 + 56.0 + 48.0 + 32.0;
                 ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-                if ui.add(egui::Button::new(egui::RichText::new("⏮").size(26.0)).min_size(egui::vec2(64.0, 64.0))).clicked() { self.prev(); }
+                let shuf_txt = egui::RichText::new("🔀").size(20.0)
+                    .color(if self.shuffle { ACCENT } else { SUBTEXT });
+                if ui.add(egui::Button::new(shuf_txt).min_size(egui::vec2(48.0, 56.0))).clicked() { self.shuffle = !self.shuffle; }
+                if ui.add(egui::Button::new(egui::RichText::new("⏮").size(24.0)).min_size(egui::vec2(56.0, 56.0))).clicked() { self.prev(); }
                 let lbl = self.play_icon();
-                if ui.add(egui::Button::new(egui::RichText::new(lbl).size(30.0).color(egui::Color32::BLACK))
-                    .fill(ACCENT).min_size(egui::vec2(76.0, 76.0))).clicked() { self.toggle_pause(); }
-                if ui.add(egui::Button::new(egui::RichText::new("⏭").size(26.0)).min_size(egui::vec2(64.0, 64.0))).clicked() { self.next(); }
+                if ui.add(egui::Button::new(egui::RichText::new(lbl).size(28.0).color(egui::Color32::BLACK))
+                    .fill(ACCENT).min_size(egui::vec2(72.0, 72.0))).clicked() { self.toggle_pause(); }
+                if ui.add(egui::Button::new(egui::RichText::new("⏭").size(24.0)).min_size(egui::vec2(56.0, 56.0))).clicked() { self.next(); }
+                let (rep_lbl, rep_on) = match self.repeat {
+                    Repeat::Off => ("🔁", false),
+                    Repeat::All => ("🔁", true),
+                    Repeat::One => ("🔂", true),
+                };
+                let rep_txt = egui::RichText::new(rep_lbl).size(20.0).color(if rep_on { ACCENT } else { SUBTEXT });
+                if ui.add(egui::Button::new(rep_txt).min_size(egui::vec2(48.0, 56.0))).clicked() {
+                    self.repeat = match self.repeat { Repeat::Off => Repeat::All, Repeat::All => Repeat::One, Repeat::One => Repeat::Off };
+                }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -582,6 +885,46 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false));
                 self.player.set_volume(self.volume);
             });
+
+            // Lyrics: lazy-fetch on first open for this track; synced
+            // lines highlight as playback advances.
+            ui.add_space(10.0);
+            let lyr_lbl = if self.show_lyrics { "🎤 Hide lyrics" } else { "🎤 Lyrics" };
+            if ui.add(egui::Button::new(lyr_lbl).fill(CARD_FILL).min_size(egui::vec2(140.0, 40.0))).clicked() {
+                self.show_lyrics = !self.show_lyrics;
+            }
+            if self.show_lyrics {
+                if self.lyrics_for.as_deref() != Some(now.id.as_str()) && !self.lyrics_loading {
+                    self.lyrics_loading = true;
+                    let _ = self.req_tx.send(Req::Lyrics(now.clone()));
+                }
+                ui.add_space(8.0);
+                if self.lyrics_loading && self.lyrics_for.as_deref() != Some(now.id.as_str()) {
+                    ui.horizontal(|ui| { ui.spinner(); ui.label("Loading lyrics…"); });
+                } else if self.lyrics.is_empty() {
+                    ui.label(egui::RichText::new("No lyrics found for this song.").color(SUBTEXT));
+                } else {
+                    let pos = self.player.pos().as_secs_f32();
+                    let current = self.lyrics.iter().rposition(|(t, _)| t.is_some_and(|t| t <= pos));
+                    egui::ScrollArea::vertical().id_salt("lyrics").max_height(280.0).show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            for (i, (_, line)) in self.lyrics.iter().enumerate() {
+                                let active = current == Some(i);
+                                let txt = if active {
+                                    egui::RichText::new(line.clone()).size(17.0).strong().color(ACCENT)
+                                } else {
+                                    egui::RichText::new(line.clone()).size(15.0).color(SUBTEXT)
+                                };
+                                let r = ui.add(egui::Label::new(txt));
+                                if active && self.lyrics_cursor != current {
+                                    r.scroll_to_me(Some(egui::Align::Center));
+                                }
+                            }
+                        });
+                    });
+                    self.lyrics_cursor = current;
+                }
+            }
 
             // Up next queue.
             if let Some(p) = self.qpos {
@@ -591,9 +934,15 @@ impl App {
                     ui.label(egui::RichText::new("Up next").size(18.0).strong());
                     ui.add_space(6.0);
                     let mut tapped: Option<usize> = None;
+                    let mut remove: Option<usize> = None;
                     for (off, t) in upcoming.iter().enumerate() {
-                        if self.track_row(ui, t) { tapped = Some(p + 1 + off); }
+                        match self.track_row(ui, t, true) {
+                            RowAct::Play => tapped = Some(p + 1 + off),
+                            RowAct::Remove => remove = Some(p + 1 + off),
+                            _ => {}
+                        }
                     }
+                    if let Some(idx) = remove { self.remove_from_queue(idx); }
                     if let Some(idx) = tapped {
                         if let Some(t) = self.queue.get(idx).cloned() { self.play_queue(idx, t); }
                     }
@@ -602,11 +951,12 @@ impl App {
         });
     }
 
-    /// One song row: artwork, title/artist, duration or live state. Returns tap.
-    fn track_row(&mut self, ui: &mut egui::Ui, track: &Track) -> bool {
+    /// One song row: artwork, title/artist, duration or live state.
+    /// `queue_mode` swaps the ⋮ menu button for a remove (✕) button.
+    fn track_row(&mut self, ui: &mut egui::Ui, track: &Track, queue_mode: bool) -> RowAct {
         let current = self.is_current(track);
         let buffering = self.is_buffering_row(track);
-        let mut tapped = false;
+        let mut act = RowAct::None;
         let frame = if current {
             egui::Frame::new().fill(ACCENT_DARK).corner_radius(14.0).inner_margin(8.0)
         } else {
@@ -620,35 +970,77 @@ impl App {
                     Some(tex) => Some(ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), egui::vec2(52.0, 52.0))).corner_radius(8.0))),
                     None => Some(ui.add_sized([52.0, 52.0], egui::Label::new(egui::RichText::new("♪").size(22.0).color(SUBTEXT)))),
                 };
-                if img_resp.is_some_and(|r| r.clicked()) { tapped = true; }
+                if img_resp.is_some_and(|r| r.clicked()) { act = RowAct::Play; }
                 ui.add_space(4.0);
+                // Bound the text column so titles truncate instead of
+                // sliding under the right-side buttons.
+                let reserve = if queue_mode { 52.0 } else { 112.0 };
                 ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - reserve).max(90.0));
                     let t = ui.add(egui::Label::new(egui::RichText::new(&track.title).size(15.0)).sense(egui::Sense::click()).truncate());
                     let a = ui.add(egui::Label::new(egui::RichText::new(track.artist_line()).size(13.0).color(SUBTEXT)).sense(egui::Sense::click()).truncate());
-                    if t.clicked() || a.clicked() { tapped = true; }
+                    if t.clicked() || a.clicked() { act = RowAct::Play; }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if queue_mode {
+                        if ui.add(egui::Button::new(egui::RichText::new("×").size(18.0).color(SUBTEXT)).min_size(egui::vec2(40.0, 40.0))).clicked() {
+                            act = RowAct::Remove;
+                        }
+                    } else if ui.add(egui::Button::new(egui::RichText::new("•••").size(15.0).color(SUBTEXT)).min_size(egui::vec2(40.0, 40.0))).clicked() {
+                        act = RowAct::Menu;
+                    }
+                    // Right-to-left: this fills from the right edge first.
                     if let Some(frac) = buffering {
                         if frac > 1.0 { ui.spinner(); }
                         else { ui.label(format!("{:.0}%", frac * 100.0)); ui.spinner(); }
-                    } else if current && !self.player.is_paused() {
-                        eq_bars(ui);
-                    } else if let Some(d) = track.duration {
-                        ui.label(egui::RichText::new(fmt_dur(d as f32)).color(SUBTEXT));
+                    } else if current && !self.player.is_paused() && self.buffering.is_none() {
+                        if self.player.finished() { ui.label(egui::RichText::new("♪").color(SUBTEXT)); } else { eq_bars(ui); }
+                    } else if track.duration.is_some() || !queue_mode {
+                        if let Some(d) = track.duration {
+                            ui.label(egui::RichText::new(fmt_dur(d as f32)).color(SUBTEXT));
+                        }
                     }
                 });
             });
         });
-        tapped
+        act
     }
 
+    /// Browse list with per-row ⋮ menus (Play next / Add to queue /
+    /// Start radio). Returns the tapped row index to play.
     fn track_list(&mut self, ui: &mut egui::Ui, tracks: &[Track]) -> Option<usize> {
         let mut tapped = None;
+        let mut menu_for: Option<Track> = None;
+        let mut act_play_next: Option<Track> = None;
+        let mut act_add: Option<Track> = None;
+        let mut act_radio: Option<Track> = None;
+        let menu_open_id = self.menu_track.as_ref().map(|t| t.id.clone());
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, t) in tracks.iter().enumerate() {
-                if self.track_row(ui, t) { tapped = Some(i); }
+                match self.track_row(ui, t, false) {
+                    RowAct::Play => tapped = Some(i),
+                    RowAct::Menu => menu_for = Some(t.clone()),
+                    _ => {}
+                }
+                if menu_open_id.as_deref() == Some(t.id.as_str()) {
+                    let row = t.clone();
+                    egui::Frame::new().fill(CARD_FILL).corner_radius(10.0).inner_margin(6.0).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add(egui::Button::new("▶ Play next").min_size(egui::vec2(0.0, 40.0))).clicked() { act_play_next = Some(row.clone()); }
+                            if ui.add(egui::Button::new("+ Add to queue").min_size(egui::vec2(0.0, 40.0))).clicked() { act_add = Some(row.clone()); }
+                            if ui.add(egui::Button::new("📻 Start radio").min_size(egui::vec2(0.0, 40.0))).clicked() { act_radio = Some(row.clone()); }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
             }
         });
+        if let Some(t) = menu_for {
+            self.menu_track = if self.menu_track.as_ref().is_some_and(|m| m.id == t.id) { None } else { Some(t) };
+        }
+        if let Some(t) = act_play_next { self.play_next(t); }
+        if let Some(t) = act_add { self.add_to_queue(t); }
+        if let Some(t) = act_radio { self.start_radio(t); }
         tapped
     }
 }

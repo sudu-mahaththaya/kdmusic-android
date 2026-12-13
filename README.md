@@ -16,6 +16,19 @@ cargo run                           # same UI in a phone-sized desktop window
 cargo test                          # core parsing/resolution tests
 ```
 
+## Features (v0.3.0)
+
+- Home cards + quick picks, Explore moods/genres (upstream `moods()` ports)
+- Search with **Songs / Albums / Playlists / Artists** filters; album,
+  playlist and artist pages open to their tracks (header artist/cover
+  fill album rows, which carry neither)
+- Progressive ranged AAC playback (256 KB `Range:` fetches, moov-aware),
+  seek, volume, durations from the decoder
+- Queue: play next / add to queue / remove, shuffle + repeat (off/all/one),
+  auto-advance, **Start radio** (`RDAMVM<videoId>` watch-next panel)
+- **Lyrics**: LRCLib time-synced lines highlighted by playback position,
+  falling back to YouTube Music's own plain lyrics tab
+
 ## How ytm-rs (upstream) works, and what this keeps
 
 Understanding the desktop app first (ytm-rs, ~115k lines in one
@@ -26,17 +39,18 @@ binary crate, GPL-3.0):
 | Transport | `ytmapi.rs`: scrapes `ytcfg` for client version + visitor data, anonymous-or-signed-in WEB_REMIX calls | `core.rs`: anonymous-only subset (no cookies/SAPISID, no keyring) |
 | Parsing | `ytm.rs` (5.6k lines): home/search/playlist/album/artist/library shelves → `model::Track` | `core.rs`: `list_item`/`two_row_song` reduced; home = tree-walk collecting rows/cards, de-duped |
 | Stream resolution | `innertube.rs`: visionOS client → plain URLs, picks Opus 251 / AAC 140, original-language track via `xtags` | `core.rs`: same visionOS pick, AAC 140/139 only (see below) |
-| Playback | `stream.rs` + `opus.rs` + `audio.rs`: progressive/range streaming decoder feeding a rodio thread, gapless/crossfade/EQ | `player.rs`: whole-file download → rodio/Symphonia decoder → cpal (AAudio on Android) |
+| Playback | `stream.rs` + `opus.rs` + `audio.rs`: progressive/range streaming decoder feeding a rodio thread, gapless/crossfade/EQ | `streaming.rs`: ranged MP4 source (256 KB chunks, cached) → rodio/Symphonia decoder → cpal (AAudio on Android); `player.rs` is the output handle |
 | Concurrency | `backend.rs`: tokio runtime thread, `Req`/`Resp` channels drained per frame | `app.rs`: same pattern, two small threads |
-| UI | `ui/` (~60 files): sidebar, player bar, now-playing, themes, mini-player… | `app.rs`: search bar, touch list with artwork, transport bar. Phone layout, MOBILe-first. |
+| UI | `ui/` (~60 files): sidebar, player bar, now-playing, themes, mini-player… | `app.rs`: bottom nav (Home/Search/Player, Morphe-inspired), mini-player, now-playing with transport + queue + lyrics, card home. Phone layout, mobile-first. |
 
-Deliberately **not** ported (desktop-only or out of MVP scope): sign-in
+Deliberately **not** ported (desktop-only or out of scope): sign-in
 (WebKitGTK `wry` + keyring — meaningless on Android without a browser
-flow), downloads/offline files, lyrics, videos (`openh264`), Listen
-Together/Jam chat, themes, tray/media-keys/notifications (Android needs a
-foreground `MediaSession` service — this MVP plays while foregrounded;
-background service is the next step), Spotify transfer, scrobbling,
-Chromecast/AirPlay, updater, node/yt-dlp fallbacks.
+flow; library/liked features need it), downloads/offline files, videos
+(`openh264`), Listen Together/Jam chat, themes, tray/media-keys/
+notifications (Android needs a foreground `MediaSession` service —
+playback is foreground-only today; background service is the next step),
+Spotify transfer, scrobbling, Chromecast/AirPlay, updater, node/yt-dlp
+fallbacks.
 
 **Why AAC-only:** upstream prefers Opus 251 (WebM) decoded by its own
 `opus.rs` source wrapper. rodio/Symphonia decodes MP4 AAC out of the box,
@@ -51,6 +65,7 @@ Cargo.toml          eframe/egui 0.37 (same as upstream), rustls reqwest, rodio
 src/lib.rs          android_main (NativeActivity entry) + module tree
 src/main.rs         desktop dev binary (same app, phone-sized window)
 src/core.rs         InnerTube client + parsers + stream picking (+tests)
+src/streaming.rs    ranged MP4 source for progressive playback
 src/player.rs       rodio/cpal output
 src/app.rs          egui UI + backend threads
 AndroidManifest.xml NativeActivity, INTERNET, minSdk 26 (AAudio)
@@ -67,17 +82,26 @@ links the manifest with `aapt2`, stores the `.so` files uncompressed,
 aligns and debug-signs. Set `ABIS=aarch64-linux-android` for a faster
 arm64-only build. Nothing downloads app code at build time beyond crates.
 
-## Verified here (2026-12-13)
+## Verified on device (Galaxy A16 5G, SM-A166P, Android 16)
 
-- `cargo test` + `cargo clippy` clean; `cargo run --example live` against
-  real music.youtube.com: home (20 cards) → playlist (95 tracks) → search
-  → visionOS AAC stream fetched (full MP4) → rodio/Symphonia decoded it.
-- `./build-apk.sh`: all three ABIs, `apksigner verify` OK, badging shows
-  `com.kdmusic.ytmusic`, launchable `android.app.NativeActivity`,
-  `android_main` exported from every `libytmusic.so` (31 MB APK).
-- Not run on a device in this environment (no emulator/device attached):
-  first-launch-on-hardware is the remaining check — `adb install -r
-  dist/ytmusic-android.apk`.
+- Install/launch, home cards + artwork, Explore mood chips → decks,
+  album search → album page (header artist/cover filled), song tap →
+  buffering → playing, pause/resume, seek, auto-next, shuffle pick,
+  radio queue, queue remove, synthesised-lyrics highlight (LRCLib),
+  safe-area insets, no logcat fatals.
+- `cargo test` (6 tests) + `cargo run --example live` against real
+  music.youtube.com; `./build-apk.sh` all three ABIs, page-aligned
+  (`zipalign -P 16`), `apksigner verify` OK.
+
+## Known limits
+
+- Foreground playback only (no background service/MediaSession yet);
+  signed-out only; AAC itags only (no Opus pipeline)
+- First sound after a tap takes ~10–35 s depending on network/track
+  (ranged streaming start, not a full download)
+- Android Back is not intercepted by the winit/NativeActivity stack
+  on tested devices — navigate with the bottom bar; exit via Home gesture
+- Debug-signed side-load APK; no Play Store listing yet
 
 ## Licence
 

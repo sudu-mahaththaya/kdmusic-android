@@ -17,8 +17,11 @@ const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleW
 const ORIGIN: &str = "https://music.youtube.com";
 const CONSENT: &str = "SOCS=CAISAiAD";
 const FALLBACK_VERSION: &str = "1.20261006.10.00";
-/// Search filter params for songs, as upstream `ytm::Filter::Songs`.
-const SONGS_PARAMS: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+/// Search filter params, as upstream `ytm::Filter::params`.
+pub const SONGS_PARAMS: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+pub const ALBUMS_PARAMS: &str = "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+pub const ARTISTS_PARAMS: &str = "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+pub const PLAYLISTS_PARAMS: &str = "EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
@@ -122,10 +125,21 @@ impl Client {
     }
 
     /// A playlist/album page's songs: browse, falling back to the
-    /// watch-next (`next`) panel upstream uses for mixes.
+    /// watch-next (`next`) panel upstream uses for mixes. Album rows
+    /// carry no artist of their own — fill from the page header.
     pub async fn playlist_tracks(&self, browse_id: &str) -> Result<Vec<Track>> {
         let v = self.call("browse", json!({ "browseId": browse_id })).await?;
-        let tracks = collect_tracks(&v);
+        let mut tracks = collect_tracks(&v);
+        // Album/artist pages: rows carry no artist (and often no art) of
+        // their own — fill both from the page header.
+        if tracks.iter().all(|t| t.artists.is_empty())
+            && let Some(artist) = header_artist(&v) {
+                for t in &mut tracks { if t.artists.is_empty() { t.artists = vec![artist.clone()]; } }
+            }
+        if tracks.iter().all(|t| t.thumb.is_none())
+            && let Some(cover) = header_thumb(&v) {
+                for t in &mut tracks { if t.thumb.is_none() { t.thumb = Some(cover.clone()); } }
+            }
         if !tracks.is_empty() {
             return Ok(tracks);
         }
@@ -138,6 +152,78 @@ impl Client {
     pub async fn search_songs(&self, query: &str) -> Result<Vec<Track>> {
         let v = self.call("search", json!({ "query": query, "params": SONGS_PARAMS })).await?;
         Ok(search_tracks(&v))
+    }
+
+    /// Raw browse response (debug/dump tooling).
+    pub async fn browse_raw(&self, browse_id: &str) -> Result<Value> {
+        Ok(self.call("browse", json!({ "browseId": browse_id })).await?)
+    }
+
+    /// Filtered search, raw response (dump/debug + card parsers share it).
+    pub async fn search_filter(&self, query: &str, params: &str) -> Result<Value> {
+        Ok(self.call("search", json!({ "query": query, "params": params })).await?)
+    }
+
+    /// A song's radio/mix (upstream `ytm::radio`): watch-next panel for
+    /// `RDAMVM<videoId>`.
+    pub async fn radio_tracks(&self, video_id: &str) -> Result<Vec<Track>> {
+        let v = self.call("next", json!({ "playlistId": format!("RDAMVM{video_id}") })).await?;
+        Ok(collect_tracks(&v))
+    }
+
+    /// Explore: mood/genre groups (upstream `ytm::moods`/`parse_moods`).
+    pub async fn moods(&self) -> Result<Vec<(String, Vec<(String, String)>)>> {
+        let v = self.call("browse", json!({ "browseId": "FEmusic_moods_and_genres" })).await?;
+        Ok(parse_moods(&v))
+    }
+
+    /// One mood/genre category page → its playlist cards.
+    pub async fn mood_cards(&self, params: &str) -> Result<Vec<Card>> {
+        let v = self.call("browse", json!({ "browseId": "FEmusic_moods_and_genres_category", "params": params })).await?;
+        Ok(collect_cards(&v))
+    }
+
+    /// Lyrics lines `(time_secs?, text)`: LRCLib synced first (timed
+    /// highlight), else YouTube Music's own plain lyrics tab, else LRCLib
+    /// plain. Upstream `ytm::lyrics` + `lyrics.rs` LRCLib direct search.
+    pub async fn lyrics(&self, track: &Track) -> Result<Vec<(Option<f32>, String)>> {
+        if let Ok(lines) = self.lrclib(&track.title, &track.artist_line(), track.duration).await
+            && !lines.is_empty() {
+                return Ok(lines);
+            }
+        let watch = self.call("next", json!({ "videoId": track.id })).await?;
+        let tabs = &watch["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"];
+        let Some(id) = arr(tabs).iter().filter_map(|t| t["tabRenderer"]["endpoint"]["browseEndpoint"]["browseId"].as_str()).find(|id| id.starts_with("MPLY")) else {
+            return Ok(Vec::new());
+        };
+        let page = self.call("browse", json!({ "browseId": id })).await?;
+        let text: String = arr(&page["contents"]["sectionListRenderer"]["contents"])
+            .iter()
+            .flat_map(|s| arr(&s["musicDescriptionShelfRenderer"]["description"]["runs"]))
+            .filter_map(|r| r["text"].as_str())
+            .collect();
+        Ok(text.lines().map(|l| (None, l.trim().to_owned())).filter(|(_, l)| !l.is_empty()).collect())
+    }
+
+    async fn lrclib(&self, title: &str, artist: &str, dur: Option<u32>) -> Result<Vec<(Option<f32>, String)>> {
+        let clean = title.split('(').next().unwrap_or(title).trim();
+        let url = format!("https://lrclib.net/api/search?track_name={}&artist_name={}",
+            urlenc(clean), urlenc(artist.split('&').next().unwrap_or(artist).trim()));
+        let resp: Value = self.http.get(&url).header("User-Agent", "kdmusic-android/0.3")
+            .timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await?;
+        let items = arr(&resp);
+        let pick = items.iter().find(|i| {
+            !i["syncedLyrics"].as_str().is_none_or(|s| s.trim().is_empty())
+                && dur.is_none_or(|d| (i["duration"].as_f64().unwrap_or(0.0) as u32).abs_diff(d) <= 4)
+        }).or_else(|| items.iter().find(|i| !i["syncedLyrics"].as_str().is_none_or(|s| s.trim().is_empty())));
+        if let Some(i) = pick {
+            return Ok(parse_lrc(i["syncedLyrics"].as_str().unwrap_or_default()));
+        }
+        if let Some(i) = items.first() {
+            let plain = i["plainLyrics"].as_str().unwrap_or_default();
+            return Ok(plain.lines().map(|l| (None, l.trim().to_owned())).filter(|(_, l)| !l.is_empty()).collect());
+        }
+        Ok(Vec::new())
     }
 
     /// Resolve a song to its AAC stream URL via the visionOS player client —
@@ -179,6 +265,57 @@ pub struct Stream {
     pub url: String,
     pub size: u64,
     pub duration_ms: u64,
+}
+
+fn urlenc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b { b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")), }
+    }
+    out
+}
+
+/// `[mm:ss.xx]text` lines → (secs, text); header tags skipped.
+fn parse_lrc(s: &str) -> Vec<(Option<f32>, String)> {
+    let mut out = Vec::new();
+    for line in s.lines() {
+        let mut rest = line;
+        let mut time = None;
+        let mut saw_stamp = false;
+        while let Some(stripped) = rest.strip_prefix('[') {
+            let Some(end) = stripped.find(']') else { break };
+            let tag = &stripped[..end];
+            let mut it = tag.split(':');
+            let (mm, ss) = (it.next(), it.next());
+            if let (Some(mm), Some(ss)) = (mm, ss)
+                && let (Ok(m), Ok(sec)) = (mm.parse::<f32>(), ss.parse::<f32>()) {
+                    time = Some(m * 60.0 + sec);
+                    saw_stamp = true;
+                    rest = &stripped[end + 1..];
+            } else { break; }
+        }
+        // Header tags ([ti:...], [ar:...]) are not lyrics.
+        if line.starts_with('[') && !saw_stamp { continue; }
+        let text = rest.trim();
+        if !text.is_empty() { out.push((time, text.to_owned())); }
+    }
+    out
+}
+
+/// Mood/genre groups from `FEmusic_moods_and_genres` (upstream `parse_moods`):
+/// (group title, [(chip title, browse params)]).
+fn parse_moods(v: &Value) -> Vec<(String, Vec<(String, String)>)> {
+    let sec = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"];
+    arr(&sec["contents"]).iter().filter_map(|s| {
+        let g = &s["gridRenderer"];
+        let title = text(&g["header"]["gridHeaderRenderer"]["title"])?;
+        let moods: Vec<(String, String)> = arr(&g["items"]).iter().filter_map(|i| {
+            let b = &i["musicNavigationButtonRenderer"];
+            Some((text(&b["buttonText"])?, b["clickCommand"]["browseEndpoint"]["params"].as_str()?.to_owned()))
+        }).collect();
+        (!moods.is_empty()).then_some((title, moods))
+    }).collect()
 }
 
 fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
@@ -224,6 +361,12 @@ fn biggest_thumb(r: &Value) -> Option<String> {
     // Real shapes: thumbnail.musicThumbnailRenderer.thumbnail.thumbnails[]
     // (search rows), thumbnailRenderer.thumbnail.thumbnails[] (cards),
     // thumbnail.thumbnails[] (panel rows).
+    // Album-page rows keep their art in a leading thumbnailCol.
+    let col_thumb = arr(&r["thumbnailCol"]).iter().find_map(|c| {
+        let t = arr(&c["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]);
+        t.iter().rev().find_map(|x| x["url"].as_str().map(str::to_owned))
+    });
+    if let Some(u) = col_thumb { return Some(u); }
     let thumbs = arr(&r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]);
     thumbs.iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned))
         .or_else(|| arr(&r["thumbnail"]["thumbnails"]).iter().rev().find_map(|t| t["url"].as_str().map(str::to_owned)))
@@ -274,17 +417,90 @@ fn list_item(r: &Value) -> Option<Track> {
     Some(Track { id, title, artists, duration, thumb: biggest_thumb(r) })
 }
 
+/// First page header (`musicResponsiveHeaderRenderer` on album/
+/// playlist pages, `musicHeaderRenderer` on artist pages), wherever
+/// it nests in the browse response.
+fn find_header<'a>(v: &'a Value) -> Option<&'a Value> {
+    match v {
+        Value::Object(m) => {
+            for key in ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicHeaderRenderer"] {
+                if let Some(h) = m.get(key) { return Some(h); }
+            }
+            m.values().find_map(find_header)
+        }
+        Value::Array(a) => a.iter().find_map(find_header),
+        _ => None,
+    }
+}
+
+fn header_thumb(v: &Value) -> Option<String> {
+    find_header(v).and_then(biggest_thumb)
+}
+
+/// Page-header artist: album/playlist headers carry it as the linked
+/// `straplineTextOne` ("Petula Clark"); artist pages put it in
+/// `subtitle`. Counts, durations, years and kind words are dropped
+/// from the fallbacks.
+fn header_artist(v: &Value) -> Option<String> {
+    let h = find_header(v)?;
+    let strapline: Vec<String> = runs(&h["straplineTextOne"]).iter()
+        .filter_map(|x| x["text"].as_str()).map(str::to_owned)
+        .filter(|p| p.trim() != "•")
+        .flat_map(|p| p.split([',', '&']).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+        .collect();
+    if !strapline.is_empty() { return Some(strapline.join(" & ")); }
+    let clean = |sub: &Value| -> Vec<String> {
+        runs(sub).iter().filter_map(|x| x["text"].as_str()).map(str::to_owned)
+            .filter(|p| {
+                let p = p.trim();
+                !p.is_empty() && p != "•"
+                    && !matches!(p, "Album" | "Single" | "EP" | "Playlist" | "Artist")
+                    && !p.contains("songs") && !p.contains("minutes") && !p.contains("tracks")
+                    && parse_duration(p).is_none()
+                    && !(p.len() == 4 && p.chars().all(|c| c.is_ascii_digit()))
+            })
+            .map(|p| p.trim().to_owned())
+            .collect()
+    };
+    let second = clean(&h["secondSubtitle"]);
+    let parts = if !second.is_empty() { second } else { clean(&h["subtitle"]) };
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn is_stat_part(p: &str) -> bool {
+    let p = p.to_lowercase();
+    p.contains("views") || p.contains("likes")
+}
+
 /// A radio/mix panel row (`playlistPanelVideoRenderer`, upstream `panel_item`).
+/// Linked runs are the artists; unlinked video rows read "A & 2M views &
+/// 32K likes" — stats/years are not artists.
 fn panel_item(r: &Value) -> Option<Track> {
     let id = r["videoId"].as_str()?.to_owned();
     let title = text(&r["title"])?;
-    let byline: Vec<String> = runs(&r["longBylineText"]).iter()
-        .filter_map(|x| x["text"].as_str()).map(str::to_owned).collect();
-    let mut artists = Vec::new();
+    let byline_runs = runs(&r["longBylineText"]);
+    let mut artists: Vec<String> = Vec::new();
+    for run in &byline_runs {
+        if run["navigationEndpoint"]["browseEndpoint"]["browseId"].is_string()
+            && let Some(name) = run["text"].as_str() {
+                for part in name.split([',', '&']).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    artists.push(part.to_owned());
+                }
+            }
+    }
+    let joined: Vec<String> = byline_runs.iter().filter_map(|x| x["text"].as_str()).map(str::to_owned).collect();
     let mut duration = None;
-    for part in byline.join("").split(" • ") {
+    if artists.is_empty() {
+        if let Some(first) = joined.join("").split(" • ").next()
+            && !is_stat_part(first) {
+                artists = first.split([',', '&']).map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty() && !is_stat_part(s)
+                        && !(s.len() == 4 && s.chars().all(|c| c.is_ascii_digit())))
+                    .collect();
+            }
+    }
+    for part in joined.join("").split(" • ") {
         if let Some(d) = parse_duration(part) { duration = Some(d); }
-        else if !part.is_empty() { artists.push(part.to_owned()); }
     }
     if duration.is_none() {
         duration = r["lengthText"]["simpleText"].as_str().and_then(parse_duration);
@@ -366,6 +582,33 @@ pub fn collect_tracks(v: &Value) -> Vec<Track> {
     let (mut out, mut seen) = (Vec::new(), HashMap::new());
     walk(v, &mut out, &mut seen);
     out
+}
+
+/// One album/playlist/artist search row (upstream `list_card`, reduced):
+/// the row's own `navigationEndpoint` browse id is the page to open.
+fn search_card_item(r: &Value) -> Option<Card> {
+    let browse_id = r["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?.to_owned();
+    let cols = arr(&r["flexColumns"]);
+    let col = |i: usize| cols.get(i).map(|c| &c["musicResponsiveListItemFlexColumnRenderer"]["text"]);
+    let title = text(col(0)?)?;
+    let line: String = runs(col(1)?).iter().filter_map(|x| x["text"].as_str()).collect();
+    let mut parts: Vec<&str> = line.split(" • ").filter(|p| !p.is_empty()).collect();
+    // Rows lead with the kind word; the card subtitle drops a leading
+    // "Artist"/"Album" when more detail follows, keeps "Playlist".
+    if parts.len() > 1 && matches!(parts[0], "Artist" | "Album") { parts.remove(0); }
+    Some(Card { title, subtitle: parts.join(" • "), browse_id: browse_id.strip_prefix("VL").unwrap_or(&browse_id).to_owned(), thumb: biggest_thumb(r) })
+}
+
+/// Filtered search (albums/playlists/artists) → page-opening cards.
+pub fn search_cards(v: &Value) -> Vec<Card> {
+    let sections = arr(&v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"]);
+    let mut rows: Vec<&Value> = Vec::new();
+    for s in sections { rows.extend(arr(&s["musicShelfRenderer"]["contents"])); }
+    if rows.is_empty() { return collect_cards(v); }
+    let mut seen = HashMap::new();
+    rows.iter().filter_map(|i| search_card_item(&i["musicResponsiveListItemRenderer"]))
+        .filter(|c| seen.insert(c.browse_id.clone(), ()).is_none())
+        .collect()
 }
 
 /// Search response → songs (upstream `search_page_rows` + `list_item`).
@@ -479,6 +722,37 @@ mod tests {
         assert_eq!(t.artists, vec!["Rick Astley".to_owned()]);
         assert_eq!(t.duration, Some(213));
         assert_eq!(t.thumb.as_deref(), Some("https://i/t.jpg"));
+    }
+
+    #[test]
+    fn search_card_item_reads_an_album_row() {
+        let r = json!({
+            "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_test", "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Discovery"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                    {"text": "Album"}, {"text": " • "},
+                    {"text": "Daft Punk", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC1"}}},
+                    {"text": " • "}, {"text": "2001"}
+                ]}}}
+            ],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://i/a.jpg"}]}}}
+        });
+        let c = search_card_item(&r).unwrap();
+        assert_eq!(c.title, "Discovery");
+        assert_eq!(c.subtitle, "Daft Punk • 2001");
+        assert_eq!(c.browse_id, "MPREb_test");
+        assert_eq!(c.thumb.as_deref(), Some("https://i/a.jpg"));
+    }
+
+    #[test]
+    fn parse_lrc_reads_timestamps_and_skips_tags() {
+        let lines = parse_lrc("[ti:Song]\n[00:12.34]Hello\n[01:05.00]World\nplain line");
+        assert_eq!(lines.len(), 3);
+        assert!((lines[0].0.unwrap() - 12.34).abs() < 0.01);
+        assert_eq!(lines[0].1, "Hello");
+        assert_eq!(lines[1].1, "World");
+        assert_eq!(lines[2].0, None);
     }
 
     #[test]
