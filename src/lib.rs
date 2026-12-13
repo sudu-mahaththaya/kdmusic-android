@@ -8,7 +8,9 @@ pub mod streaming;
 
 /// Entry point for android.app.NativeActivity: the framework loads
 /// libytmusic.so and calls `android_main` with the AndroidApp handle.
-/// No Java/Kotlin classes are involved anywhere in the APK.
+/// All app logic is Rust; the only Java in the APK is two tiny
+/// build-generated framework-glue classes (media service + provider
+/// bootstrapper, see build-apk.sh) that talk to this code via files.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "C" fn android_main(app: android_activity::AndroidApp) {

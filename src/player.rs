@@ -6,13 +6,14 @@
 use std::io::Cursor;
 use std::time::Duration;
 
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source as _};
 
 pub struct PlayerHandle {
     // Kept alive: the device stream lives here. None when no device exists
     // (headless dev) — the detached Player then just queues silently.
     _sink: Option<MixerDeviceSink>,
     player: Player,
+    speed: f32,
     pub failed: Option<String>,
 }
 
@@ -21,11 +22,12 @@ impl PlayerHandle {
         match DeviceSinkBuilder::open_default_sink() {
             Ok(sink) => {
                 let player = Player::connect_new(sink.mixer());
-                Self { _sink: Some(sink), player, failed: None }
+                Self { _sink: Some(sink), player, speed: 1.0, failed: None }
             }
             Err(e) => Self {
                 _sink: None,
                 player: Player::new().0,
+                speed: 1.0,
                 failed: Some(format!("no audio device: {e}")),
             },
         }
@@ -35,8 +37,26 @@ impl PlayerHandle {
     where R: std::io::Read + std::io::Seek + Send + Sync + 'static {
         self.player.stop();
         self.player.append(dec);
+        self.player.set_speed(self.speed);
         self.player.play();
         Ok(())
+    }
+
+    /// Play a downloaded file; returns its duration.
+    pub fn play_file(&mut self, path: &std::path::Path) -> Result<Duration, String> {
+        let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let dec = Decoder::new(f).map_err(|e| format!("decoder: {e}"))?;
+        let dur = dec.total_duration().unwrap_or_default();
+        self.player.stop();
+        self.player.append(dec);
+        self.player.set_speed(self.speed);
+        self.player.play();
+        Ok(dur)
+    }
+
+    pub fn set_speed(&mut self, v: f32) {
+        self.speed = v;
+        self.player.set_speed(v);
     }
 
     pub fn play_bytes(&mut self, bytes: Vec<u8>) -> Result<(), String> {

@@ -261,6 +261,79 @@ impl Default for Client {
     }
 }
 
+/// Offline downloads live in app-private storage:
+/// `<files>/downloads/<videoId>.m4a` + a small JSON index. No storage
+/// permission needed (internal sandbox).
+pub fn downloads_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        std::path::PathBuf::from("/data/user/0/com.kdmusic.ytmusic/files/downloads")
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::env::temp_dir().join("kdmusic-downloads")
+    }
+}
+
+fn dl_name(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+pub fn download_path(id: &str) -> std::path::PathBuf {
+    downloads_dir().join(format!("{}.m4a", dl_name(id)))
+}
+
+fn dl_index_path() -> std::path::PathBuf { downloads_dir().join("index.json") }
+
+fn dl_read_index() -> Vec<Track> {
+    let Ok(text) = std::fs::read_to_string(dl_index_path()) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    arr(&v).iter().filter_map(|m| {
+        let id = m["id"].as_str()?.to_owned();
+        Some(Track {
+            id,
+            title: m["title"].as_str().unwrap_or_default().to_owned(),
+            artists: arr(&m["artists"]).iter().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
+            duration: m["duration"].as_u64().map(|d| d as u32),
+            thumb: m["thumb"].as_str().map(str::to_owned),
+        })
+    }).collect()
+}
+
+fn dl_write_index(tracks: &[Track]) {
+    let v: Vec<Value> = tracks.iter().map(|t| json!({
+        "id": t.id, "title": t.title, "artists": t.artists,
+        "duration": t.duration, "thumb": t.thumb,
+    })).collect();
+    let _ = std::fs::create_dir_all(downloads_dir());
+    let _ = std::fs::write(dl_index_path(), serde_json::to_string(&v).unwrap_or_default());
+}
+
+/// Downloaded tracks whose files still exist, newest last.
+pub fn list_downloads() -> Vec<Track> {
+    dl_read_index().into_iter().filter(|t| download_path(&t.id).exists()).collect()
+}
+
+pub fn store_download(track: &Track, bytes: &[u8]) -> Result<std::path::PathBuf> {
+    std::fs::create_dir_all(downloads_dir()).context("create downloads dir")?;
+    let path = download_path(&track.id);
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, bytes).context("write download")?;
+    std::fs::rename(&tmp, &path).context("rename download")?;
+    let mut tracks = list_downloads();
+    tracks.retain(|t| t.id != track.id);
+    tracks.push(track.clone());
+    dl_write_index(&tracks);
+    Ok(path)
+}
+
+pub fn remove_download(id: &str) {
+    let _ = std::fs::remove_file(download_path(id));
+    let mut tracks = list_downloads();
+    tracks.retain(|t| t.id != id);
+    dl_write_index(&tracks);
+}
+
 pub struct Stream {
     pub url: String,
     pub size: u64,

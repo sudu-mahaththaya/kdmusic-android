@@ -14,6 +14,8 @@ use eframe::egui;
 use crate::core::{Card, Client, Track};
 use crate::player::PlayerHandle;
 
+const SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+
 // ------------------------------------------------------------- design tokens
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x1E, 0xE5, 0xAA); // Morphe teal
 const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(0x0B, 0x3D, 0x32);
@@ -50,6 +52,9 @@ pub enum Req {
     Lyrics(Track),
     Moods,
     Mood(String, String),
+    Download(Track),
+    DeleteDownload(String),
+    DownloadsList,
 }
 
 pub enum Resp {
@@ -60,6 +65,9 @@ pub enum Resp {
     RadioTracks(Vec<Track>),
     Lyrics(String, Vec<(Option<f32>, String)>),
     Moods(Vec<(String, Vec<(String, String)>)>),
+    DownloadProgress(String, f32),
+    Downloaded(Track),
+    Downloads(Vec<Track>),
     StreamReady(usize, rodio::Decoder<crate::streaming::RangedSource>),
     /// (queue index, fraction 0..1; >1.0 = indeterminate)
     Progress(usize, f32),
@@ -116,6 +124,32 @@ fn spawn_backend(tx: Sender<Resp>, rx: Receiver<Req>) {
                         Ok(c) => { let _ = tx.send(Resp::MoodCards(title, c)); }
                         Err(e) => { let _ = tx.send(Resp::Error(format!("Explore: {e:#}"))); }
                     },
+                    Req::Download(track) => {
+                        let id = track.id.clone();
+                        let txp = tx.clone();
+                        let result = async {
+                            let stream = client.aac_stream(&id).await?;
+                            let bytes = client.fetch_stream_progress(&stream, |done, total| {
+                                let _ = txp.send(Resp::DownloadProgress(id.clone(), done as f32 / total.max(1) as f32));
+                            }).await?;
+                            crate::core::store_download(&track, &bytes)?;
+                            anyhow::Ok(())
+                        }.await;
+                        match result {
+                            Ok(()) => {
+                                let _ = tx.send(Resp::Downloaded(track));
+                                let _ = tx.send(Resp::Downloads(crate::core::list_downloads()));
+                            }
+                            Err(e) => { let _ = tx.send(Resp::Error(format!("Download: {e:#}"))); }
+                        }
+                    }
+                    Req::DeleteDownload(id) => {
+                        crate::core::remove_download(&id);
+                        let _ = tx.send(Resp::Downloads(crate::core::list_downloads()));
+                    }
+                    Req::DownloadsList => {
+                        let _ = tx.send(Resp::Downloads(crate::core::list_downloads()));
+                    }
                 }
             }
         });
@@ -155,7 +189,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab { Home, Search, Player }
+enum Tab { Home, Search, Downloads, Player }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Repeat { Off, All, One }
@@ -202,6 +236,14 @@ pub struct App {
     lyrics: Vec<(Option<f32>, String)>,
     lyrics_loading: bool,
     lyrics_cursor: Option<usize>,
+    downloads: Vec<Track>,
+    downloading: HashMap<String, f32>,
+    sleep_until: Option<std::time::Instant>,
+    speed_idx: usize,
+    #[allow(dead_code)] // read only on Android (media service IPC)
+    media_sig: String,
+    #[allow(dead_code)]
+    media_cmd_seen: u64,
 }
 
 fn fmt_dur(secs: f32) -> String {
@@ -236,10 +278,13 @@ impl App {
             cards_title: None, moods: Vec::new(), menu_track: None,
             repeat: Repeat::Off, shuffle: false,
             show_lyrics: false, lyrics_for: None, lyrics: Vec::new(), lyrics_loading: false, lyrics_cursor: None,
+            downloads: Vec::new(), downloading: HashMap::new(),
+            sleep_until: None, speed_idx: 1, media_sig: String::new(), media_cmd_seen: 0,
         };
         if let Some(f) = &app.player.failed { app.error = Some(f.clone()); }
         let _ = app.req_tx.send(Req::Home);
         let _ = app.req_tx.send(Req::Moods);
+        let _ = app.req_tx.send(Req::DownloadsList);
         app
     }
 
@@ -417,6 +462,12 @@ impl App {
                     }
                 }
                 Resp::Moods(m) => { self.moods = m; }
+                Resp::DownloadProgress(id, frac) => { self.downloading.insert(id, frac); }
+                Resp::Downloaded(t) => { self.downloading.remove(&t.id); }
+                Resp::Downloads(list) => {
+                    self.downloads = list;
+                    for t in &self.downloads { self.downloading.remove(&t.id); }
+                }
                 Resp::Progress(idx, frac) => { self.buffering = Some((idx, frac)); }
                 Resp::StreamReady(idx, dec) => {
                     if self.qpos == Some(idx) {
@@ -444,7 +495,79 @@ impl App {
             self.was_playing = false;
             self.advance(false);
         }
+        if let Some(until) = self.sleep_until
+            && std::time::Instant::now() >= until {
+                self.sleep_until = None;
+                self.player.pause();
+                self.was_playing = false;
+            }
+        #[cfg(target_os = "android")]
+        {
+            self.sync_media_state();
+            self.poll_media_cmd();
+        }
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// Play a downloaded file (queue already set to the downloads list).
+    fn play_queue_file(&mut self, idx: usize, track: Track) {
+        self.pending_pause = false;
+        self.lyrics_for = None;
+        self.lyrics.clear();
+        self.lyrics_loading = false;
+        self.lyrics_cursor = None;
+        self.qpos = Some(idx);
+        self.now = Some(track.clone());
+        self.stream_dur = track.duration.map(|d| Duration::from_secs(d as u64));
+        match self.player.play_file(&crate::core::download_path(&track.id)) {
+            Ok(d) => {
+                if !d.is_zero() { self.stream_dur = Some(d); }
+                self.was_playing = true;
+            }
+            Err(e) => {
+                self.error = Some(format!("Downloaded file: {e}"));
+                self.was_playing = false;
+            }
+        }
+    }
+
+    /// Publish playback state for the stub media service notification /
+    /// MediaSession (Android only; files in app-private storage).
+    #[cfg(target_os = "android")]
+    fn sync_media_state(&mut self) {
+        let (title, artist, state, dur, pos) = match &self.now {
+            None => ("KD Music".to_owned(), "Ready".to_owned(), "paused", 0.0, 0.0),
+            Some(t) => {
+                let playing = self.buffering.is_none() && !self.player.is_paused() && !self.player.finished();
+                let state = if self.buffering.is_some() { "buffering" } else if playing { "playing" } else { "paused" };
+                let dur = self.stream_dur.map(|d| d.as_secs_f32()).or_else(|| t.duration.map(|d| d as f32)).unwrap_or(0.0);
+                (t.title.clone(), t.artist_line(), state, dur, self.player.pos().as_secs_f32())
+            }
+        };
+        let sig = format!("{title}|{artist}|{state}|{dur:.0}|{pos:.0}");
+        if sig != self.media_sig {
+            self.media_sig = sig;
+            let dir = std::path::PathBuf::from("/data/user/0/com.kdmusic.ytmusic/files");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("kdstate.txt"), format!("{title}\n{artist}\n{state}\n{dur:.3}\n{pos:.3}\n"));
+        }
+    }
+
+    /// Notification/MediaSession commands written by the stub service.
+    #[cfg(target_os = "android")]
+    fn poll_media_cmd(&mut self) {
+        let path = "/data/user/0/com.kdmusic.ytmusic/files/kdcmd.txt";
+        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let mut parts = text.split_whitespace();
+        let stamp: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        if stamp == 0 || stamp <= self.media_cmd_seen { return; }
+        self.media_cmd_seen = stamp;
+        match parts.next() {
+            Some("toggle") => self.toggle_pause(),
+            Some("next") => self.next(),
+            Some("prev") => self.prev(),
+            _ => {}
+        }
     }
 
     /// Cached artwork by URL; downloads once on a side thread.
@@ -505,7 +628,7 @@ impl eframe::App for App {
             egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
         if back {
             match self.tab {
-                Tab::Player | Tab::Search => self.tab = Tab::Home,
+                Tab::Player | Tab::Search | Tab::Downloads => self.tab = Tab::Home,
                 Tab::Home => std::process::exit(0),
             }
         }
@@ -552,8 +675,8 @@ impl eframe::App for App {
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let w = ui.available_width() / 3.0;
-                for (tab, icon, label) in [(Tab::Home, "⌂", "Home"), (Tab::Search, "\u{1F50D}", "Search"), (Tab::Player, "♪", "Player")] {
+                let w = ui.available_width() / 4.0;
+                for (tab, icon, label) in [(Tab::Home, "⌂", "Home"), (Tab::Search, "\u{1F50D}", "Search"), (Tab::Downloads, "⬇", "Downloads"), (Tab::Player, "♪", "Player")] {
                     let selected = self.tab == tab;
                     let fill = if selected { ACCENT_DARK } else { egui::Color32::TRANSPARENT };
                     let txt = egui::RichText::new(format!("{icon}\n{label}")).size(12.0)
@@ -590,6 +713,7 @@ impl eframe::App for App {
             match self.tab {
                 Tab::Home => self.home_screen(ui),
                 Tab::Search => self.search_screen(ui),
+                Tab::Downloads => self.downloads_screen(ui),
                 Tab::Player => self.player_screen(ui),
             }
         });
@@ -801,6 +925,54 @@ impl App {
         }
     }
 
+    fn downloads_screen(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Downloads").size(26.0).strong());
+        let total_mb: f64 = self.downloads.iter()
+            .filter_map(|t| std::fs::metadata(crate::core::download_path(&t.id)).ok())
+            .map(|m| m.len() as f64).sum::<f64>() / 1_000_000.0;
+        ui.label(egui::RichText::new(format!("{} songs · {:.1} MB on this device", self.downloads.len(), total_mb)).size(13.0).color(SUBTEXT));
+        ui.add_space(10.0);
+        if !self.downloading.is_empty() {
+            ui.label(egui::RichText::new("Downloading").size(16.0).strong().color(SUBTEXT));
+            let mut busy: Vec<(&String, &f32)> = self.downloading.iter().collect();
+            busy.sort_by(|a, b| a.0.cmp(b.0));
+            for (id, frac) in busy {
+                let title = self.tracks.iter().chain(self.queue.iter()).find(|t| &t.id == id).map(|t| t.title.clone())
+                    .unwrap_or_else(|| id.clone());
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("{title} — {:.0}%", frac * 100.0));
+                });
+            }
+            ui.add_space(10.0);
+        }
+        if self.downloads.is_empty() && self.downloading.is_empty() {
+            empty_state(ui, "⬇", "Nothing downloaded yet", "Use a song's ••• menu → Download to keep it for offline listening.");
+            return;
+        }
+        let list = self.downloads.clone();
+        let mut play: Option<usize> = None;
+        let mut delete: Option<String> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (i, t) in list.iter().enumerate() {
+                match self.track_row(ui, t, true) {
+                    RowAct::Play => play = Some(i),
+                    RowAct::Remove => delete = Some(t.id.clone()),
+                    _ => {}
+                }
+            }
+        });
+        if let Some(id) = delete {
+            let _ = self.req_tx.send(Req::DeleteDownload(id));
+        }
+        if let Some(i) = play
+            && let Some(t) = self.downloads.get(i).cloned() {
+                self.queue = self.downloads.clone();
+                self.play_queue_file(i, t);
+                self.tab = Tab::Player;
+            }
+    }
+
     fn player_screen(&mut self, ui: &mut egui::Ui) {
         let Some(now) = self.now.clone() else {
             ui.add_space(40.0);
@@ -884,6 +1056,35 @@ impl App {
                 ui.label("🔊");
                 ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false));
                 self.player.set_volume(self.volume);
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let spd = format!("{:.2}", SPEEDS[self.speed_idx]);
+                let spd_lbl = format!("{}x", spd.trim_end_matches('0').trim_end_matches('.'));
+                if ui.add(egui::Button::new(spd_lbl).fill(CARD_FILL).min_size(egui::vec2(86.0, 38.0))).clicked() {
+                    self.speed_idx = (self.speed_idx + 1) % SPEEDS.len();
+                    self.player.set_speed(SPEEDS[self.speed_idx]);
+                }
+                let sleep_lbl = match self.sleep_until {
+                    None => "🌙 Sleep timer".to_owned(),
+                    Some(u) => {
+                        let s = u.saturating_duration_since(std::time::Instant::now()).as_secs();
+                        format!("🌙 {}:{:02} left", s / 60, s % 60)
+                    }
+                };
+                if ui.add(egui::Button::new(sleep_lbl).fill(CARD_FILL).min_size(egui::vec2(150.0, 38.0))).clicked() {
+                    let now = std::time::Instant::now();
+                    self.sleep_until = match self.sleep_until {
+                        None => Some(now + Duration::from_secs(15 * 60)),
+                        Some(u) => {
+                            let rem = u.saturating_duration_since(now).as_secs();
+                            if rem <= 16 * 60 { Some(now + Duration::from_secs(30 * 60)) }
+                            else if rem <= 31 * 60 { Some(now + Duration::from_secs(60 * 60)) }
+                            else { None }
+                        }
+                    };
+                }
             });
 
             // Lyrics: lazy-fetch on first open for this track; synced
@@ -970,7 +1171,9 @@ impl App {
                     Some(tex) => Some(ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), egui::vec2(52.0, 52.0))).corner_radius(8.0))),
                     None => Some(ui.add_sized([52.0, 52.0], egui::Label::new(egui::RichText::new("♪").size(22.0).color(SUBTEXT)))),
                 };
-                if img_resp.is_some_and(|r| r.clicked()) { act = RowAct::Play; }
+                // egui::Image has no click sense by default; overlay an
+                // interact area so the artwork itself is tappable.
+                if img_resp.is_some_and(|r| ui.interact(r.rect, r.id.with("thumbclick"), egui::Sense::click()).clicked()) { act = RowAct::Play; }
                 ui.add_space(4.0);
                 // Bound the text column so titles truncate instead of
                 // sliding under the right-side buttons.
@@ -1014,6 +1217,7 @@ impl App {
         let mut act_play_next: Option<Track> = None;
         let mut act_add: Option<Track> = None;
         let mut act_radio: Option<Track> = None;
+        let mut act_download: Option<Track> = None;
         let menu_open_id = self.menu_track.as_ref().map(|t| t.id.clone());
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, t) in tracks.iter().enumerate() {
@@ -1029,6 +1233,10 @@ impl App {
                             if ui.add(egui::Button::new("▶ Play next").min_size(egui::vec2(0.0, 40.0))).clicked() { act_play_next = Some(row.clone()); }
                             if ui.add(egui::Button::new("+ Add to queue").min_size(egui::vec2(0.0, 40.0))).clicked() { act_add = Some(row.clone()); }
                             if ui.add(egui::Button::new("📻 Start radio").min_size(egui::vec2(0.0, 40.0))).clicked() { act_radio = Some(row.clone()); }
+                            let downloaded = self.downloads.iter().any(|t| t.id == row.id);
+                            let busy = self.downloading.contains_key(&row.id);
+                            let dl_lbl = if downloaded { "⬇ Downloaded" } else if busy { "⬇ Downloading…" } else { "⬇ Download" };
+                            if ui.add_enabled(!downloaded && !busy, egui::Button::new(dl_lbl).min_size(egui::vec2(0.0, 40.0))).clicked() { act_download = Some(row.clone()); }
                         });
                     });
                     ui.add_space(4.0);
@@ -1041,6 +1249,11 @@ impl App {
         if let Some(t) = act_play_next { self.play_next(t); }
         if let Some(t) = act_add { self.add_to_queue(t); }
         if let Some(t) = act_radio { self.start_radio(t); }
+        if let Some(t) = act_download {
+            self.downloading.insert(t.id.clone(), 0.0);
+            self.menu_track = None;
+            let _ = self.req_tx.send(Req::Download(t));
+        }
         tapped
     }
 }

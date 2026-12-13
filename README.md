@@ -5,8 +5,11 @@ No Electron, no WebView, no Java/Kotlin: `egui` + InnerTube in pure Rust.
 The APK is a plain `android.app.NativeActivity` loading `libytmusic.so`;
 the crate exports `android_main` (see `src/lib.rs`).
 
-> Desktop sibling: [ytm-rs](https://github.com/grapedjuice/ytm-rs) (KD Music
-> desktop). This app's core logic is adapted from it (GPL-3.0, same licence).
+> Desktop sibling: [KD Music](https://github.com/sudu-mahaththaya/kdmusic)
+> (native Linux desktop client, forked from
+> [ytm-rs](https://github.com/grapedjuice/ytm-rs)). This app's core logic
+> is adapted from it (GPL-3.0, same licence) and aims for feature parity
+> with the desktop app.
 
 ```sh
 ./build-apk.sh                      # needs Android SDK + NDK + a JDK (for signing)
@@ -16,7 +19,7 @@ cargo run                           # same UI in a phone-sized desktop window
 cargo test                          # core parsing/resolution tests
 ```
 
-## Features (v0.3.0)
+## Features (v0.4.0)
 
 - Home cards + quick picks, Explore moods/genres (upstream `moods()` ports)
 - Search with **Songs / Albums / Playlists / Artists** filters; album,
@@ -28,6 +31,12 @@ cargo test                          # core parsing/resolution tests
   auto-advance, **Start radio** (`RDAMVM<videoId>` watch-next panel)
 - **Lyrics**: LRCLib time-synced lines highlighted by playback position,
   falling back to YouTube Music's own plain lyrics tab
+- **Downloads**: row menu → Download saves the AAC file to app-private
+  storage; Downloads tab lists, plays (instant, offline) and deletes them
+- **Background playback**: foreground media service with a framework
+  `MediaSession` — lockscreen/shade shows the track with prev/play/next,
+  playback and auto-advance continue with the screen off
+- **Playback speed** (0.75×–2×) and **sleep timer** on the player screen
 
 ## How ytm-rs (upstream) works, and what this keeps
 
@@ -41,16 +50,17 @@ binary crate, GPL-3.0):
 | Stream resolution | `innertube.rs`: visionOS client → plain URLs, picks Opus 251 / AAC 140, original-language track via `xtags` | `core.rs`: same visionOS pick, AAC 140/139 only (see below) |
 | Playback | `stream.rs` + `opus.rs` + `audio.rs`: progressive/range streaming decoder feeding a rodio thread, gapless/crossfade/EQ | `streaming.rs`: ranged MP4 source (256 KB chunks, cached) → rodio/Symphonia decoder → cpal (AAudio on Android); `player.rs` is the output handle |
 | Concurrency | `backend.rs`: tokio runtime thread, `Req`/`Resp` channels drained per frame | `app.rs`: same pattern, two small threads |
-| UI | `ui/` (~60 files): sidebar, player bar, now-playing, themes, mini-player… | `app.rs`: bottom nav (Home/Search/Player, Morphe-inspired), mini-player, now-playing with transport + queue + lyrics, card home. Phone layout, mobile-first. |
+| UI | `ui/` (~60 files): sidebar, player bar, now-playing, themes, mini-player… | `app.rs`: bottom nav (Home/Search/Downloads/Player, Morphe-inspired), mini-player, now-playing with transport + queue + lyrics + speed/sleep, card home. Phone layout, mobile-first. |
 
 Deliberately **not** ported (desktop-only or out of scope): sign-in
 (WebKitGTK `wry` + keyring — meaningless on Android without a browser
-flow; library/liked features need it), downloads/offline files, videos
-(`openh264`), Listen Together/Jam chat, themes, tray/media-keys/
-notifications (Android needs a foreground `MediaSession` service —
-playback is foreground-only today; background service is the next step),
-Spotify transfer, scrobbling, Chromecast/AirPlay, updater, node/yt-dlp
-fallbacks.
+flow; library/liked features need it), videos (`openh264`), Listen
+Together/Jam chat, themes, tray, Spotify transfer, scrobbling,
+Chromecast/AirPlay, updater, node/yt-dlp fallbacks. Downloads and
+background playback/MediSession notifications *are* ported (above);
+the Android service is a small build-generated framework stub
+(`PlaybackService` in `build-apk.sh`) that only handles the
+notification/MediaSession/wakelock, all logic stays in Rust.
 
 **Why AAC-only:** upstream prefers Opus 251 (WebM) decoded by its own
 `opus.rs` source wrapper. rodio/Symphonia decodes MP4 AAC out of the box,
@@ -89,14 +99,23 @@ arm64-only build. Nothing downloads app code at build time beyond crates.
   buffering → playing, pause/resume, seek, auto-next, shuffle pick,
   radio queue, queue remove, synthesised-lyrics highlight (LRCLib),
   safe-area insets, no logcat fatals.
+- Background: foreground service + MediaSession metadata sync, shade
+  media card with working next/prev/play-pause, screen-off playback
+  with auto-advance to the next queue track.
+- Downloads: download a track (progress shown), play it from the
+  Downloads tab offline, header shows song count + on-device MB;
+  speed and sleep-timer buttons on the player screen.
 - `cargo test` (6 tests) + `cargo run --example live` against real
   music.youtube.com; `./build-apk.sh` all three ABIs, page-aligned
   (`zipalign -P 16`), `apksigner verify` OK.
 
 ## Known limits
 
-- Foreground playback only (no background service/MediaSession yet);
-  signed-out only; AAC itags only (no Opus pipeline)
+- Signed-out only (no library/liked songs without sign-in);
+  AAC itags only (no Opus pipeline)
+- Shade/lockscreen media buttons are applied on the app's next frame
+  poll, so a command issued while the UI is fully paused lands when
+  the UI next renders
 - First sound after a tap takes ~10–35 s depending on network/track
   (ranged streaming start, not a full download)
 - Android Back is not intercepted by the winit/NativeActivity stack
