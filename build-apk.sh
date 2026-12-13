@@ -59,9 +59,26 @@ done
 
 echo "== packaging APK"
 rm -f dist/ytmusic-android-unsigned.apk
-# NativeActivity needs no resources/dex: link the manifest alone, then add
-# the .so files STORED (uncompressed) — how Android loads native libs from
-# the APK without extraction — and let zipalign line them up on pages.
+# Stub classes.dex: the app is 100% native and never loads it, but some OEM
+# installers (e.g. Samsung One UI) and newer Android parsers reject dex-less
+# APKs. Generated here at build time only — no Java/Kotlin source is shipped.
+if [ -x "$BT/d8" ] && [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+    mkdir -p dist/stub/src/com/kdmusic/ytmusic dist/stub/classes
+    cat > dist/stub/src/com/kdmusic/ytmusic/Stub.java <<'JAVA'
+package com.kdmusic.ytmusic;
+/** Build-generated placeholder present only so the APK carries a dex.
+ *  The app itself is 100% Rust/native; this class is never loaded. */
+public final class Stub { private Stub() {} }
+JAVA
+    "$JAVA_HOME/bin/javac" -d dist/stub/classes dist/stub/src/com/kdmusic/ytmusic/Stub.java
+    (cd dist/stub/classes && "$JAVA_HOME/bin/jar" cf ../stub.jar .)
+    "$BT/d8" --lib "$PLAT_JAR" --output dist/stub dist/stub/stub.jar >/dev/null 2>&1 || true
+fi
+# Link the manifest alone, then add the .so files STORED (uncompressed) —
+# how Android loads native libs from the APK without extraction. They must
+# be PAGE-aligned (16KB covers both 4KB and 16KB-page devices): with
+# extractNativeLibs=false + targetSdk 35, merely 4-byte-aligned libs make
+# the installer reject the APK ("App not installed" on Samsung One UI).
 "$BT/aapt2" link -I "$PLAT_JAR" --manifest AndroidManifest.xml \
     --min-sdk-version 26 --target-sdk-version 35 \
     -o dist/ytmusic-android-unsigned.apk
@@ -72,8 +89,11 @@ with zipfile.ZipFile("dist/ytmusic-android-unsigned.apk", "a", zipfile.ZIP_STORE
         for f in files:
             full = os.path.join(root, f)
             z.write(full, os.path.relpath(full, "dist/apk"))
+    if os.path.exists("dist/stub/classes.dex"):
+        z.write("dist/stub/classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
 PY
-"$BT/zipalign" -f 4 dist/ytmusic-android-unsigned.apk dist/ytmusic-android-aligned.apk
+"$BT/zipalign" -f -P 16 4 dist/ytmusic-android-unsigned.apk dist/ytmusic-android-aligned.apk
+"$BT/zipalign" -c -P 16 4 dist/ytmusic-android-aligned.apk && echo "page alignment OK"
 
 echo "== signing (debug key)"
 mkdir -p dist/keys
