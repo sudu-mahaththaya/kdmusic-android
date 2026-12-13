@@ -19,7 +19,7 @@ cargo run                           # same UI in a phone-sized desktop window
 cargo test                          # core parsing/resolution tests
 ```
 
-## Features (v0.4.0)
+## Features (v0.5.0)
 
 - Home cards + quick picks, Explore moods/genres (upstream `moods()` ports)
 - Search with **Songs / Albums / Playlists / Artists** filters; album,
@@ -37,6 +37,10 @@ cargo test                          # core parsing/resolution tests
   `MediaSession` — lockscreen/shade shows the track with prev/play/next,
   playback and auto-advance continue with the screen off
 - **Playback speed** (0.75×–2×) and **sleep timer** on the player screen
+- **Listen Together (Jam)** — host a room by 6-char code or join one:
+  shared queue/playback synced by the host, room chat, guest control and
+  per-guest add caps, 👑/💗 King/Queen roles. Byte-compatible with the
+  desktop app's Jam (`src/jam.rs` port, same public relay)
 
 ## How ytm-rs (upstream) works, and what this keeps
 
@@ -54,8 +58,8 @@ binary crate, GPL-3.0):
 
 Deliberately **not** ported (desktop-only or out of scope): sign-in
 (WebKitGTK `wry` + keyring — meaningless on Android without a browser
-flow; library/liked features need it), videos (`openh264`), Listen
-Together/Jam chat, themes, tray, Spotify transfer, scrobbling,
+flow; library/liked features need it), videos (`openh264`),
+themes, tray, Spotify transfer, scrobbling,
 Chromecast/AirPlay, updater, node/yt-dlp fallbacks. Downloads and
 background playback/MediSession notifications *are* ported (above);
 the Android service is a small build-generated framework stub

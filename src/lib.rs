@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod core;
+pub mod jam;
 pub mod player;
 pub mod streaming;
 

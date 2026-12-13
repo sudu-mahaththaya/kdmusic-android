@@ -189,7 +189,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab { Home, Search, Downloads, Player }
+enum Tab { Home, Search, Downloads, Jam, Player }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Repeat { Off, All, One }
@@ -244,6 +244,27 @@ pub struct App {
     media_sig: String,
     #[allow(dead_code)]
     media_cmd_seen: u64,
+    // Listen Together (Jam)
+    jam: Option<crate::jam::Jam>,
+    jam_am_host: bool,
+    jam_you: String,
+    jam_host_id: String,
+    jam_members: Vec<crate::jam::Member>,
+    jam_roles: HashMap<String, String>,
+    jam_control: bool,
+    jam_queue_ok: bool,
+    jam_status: String,
+    jam_name: String,
+    jam_code_input: String,
+    jam_chat: Vec<crate::jam::ChatMessage>,
+    jam_chat_input: String,
+    jam_unread: usize,
+    jam_entries: Vec<Option<crate::jam::QueueEntry>>,
+    jam_entry_vids: Vec<String>,
+    jam_cap: Option<u32>,
+    jam_sig: String,
+    jam_tick_at: std::time::Instant,
+    jam_pending_seek: Option<Duration>,
 }
 
 fn fmt_dur(secs: f32) -> String {
@@ -280,6 +301,12 @@ impl App {
             show_lyrics: false, lyrics_for: None, lyrics: Vec::new(), lyrics_loading: false, lyrics_cursor: None,
             downloads: Vec::new(), downloading: HashMap::new(),
             sleep_until: None, speed_idx: 1, media_sig: String::new(), media_cmd_seen: 0,
+            jam: None, jam_am_host: false, jam_you: String::new(), jam_host_id: String::new(),
+            jam_members: Vec::new(), jam_roles: HashMap::new(), jam_control: false, jam_queue_ok: true,
+            jam_status: String::new(), jam_name: "KD Music Android".to_owned(), jam_code_input: String::new(),
+            jam_chat: Vec::new(), jam_chat_input: String::new(), jam_unread: 0,
+            jam_entries: Vec::new(), jam_entry_vids: Vec::new(), jam_cap: Some(5),
+            jam_sig: String::new(), jam_tick_at: std::time::Instant::now(), jam_pending_seek: None,
         };
         if let Some(f) = &app.player.failed { app.error = Some(f.clone()); }
         let _ = app.req_tx.send(Req::Home);
@@ -361,6 +388,12 @@ impl App {
     /// moment the stream starts (otherwise the tap was silently lost).
     /// With a parked (queued but unstarted) track, ▶ starts it.
     fn toggle_pause(&mut self) {
+        if self.jam_is_guest() {
+            if self.jam_control {
+                if let Some(j) = &self.jam { j.request(crate::jam::Cmd::Toggle); }
+            }
+            return;
+        }
         if self.buffering.is_some() {
             self.pending_pause = !self.pending_pause;
         } else if self.now.is_some() && self.player.finished() && !self.player.is_paused() {
@@ -412,9 +445,25 @@ impl App {
         if self.pending_pause || parked || (self.buffering.is_none() && self.player.is_paused()) { "▶" } else { "⏸" }
     }
 
-    fn next(&mut self) { self.advance(true); }
+    fn next(&mut self) {
+        if self.jam_is_guest() {
+            if self.jam_control {
+                if let Some(j) = &self.jam { j.request(crate::jam::Cmd::Skip); }
+            }
+            return;
+        }
+        self.advance(true);
+    }
 
     fn prev(&mut self) {
+        if self.jam_is_guest() {
+            if self.jam_control {
+                let pos_ms = self.player.pos().as_millis() as u64;
+                let cmd = if self.buffering.is_none() && pos_ms > 3000 { crate::jam::Cmd::Seek { pos: 0 } } else { crate::jam::Cmd::Prev };
+                if let Some(j) = &self.jam { j.request(cmd); }
+            }
+            return;
+        }
         // Past 3s in, prev restarts the song (standard behaviour).
         if self.buffering.is_none() && self.player.pos() > Duration::from_secs(3) {
             self.player.seek(Duration::ZERO);
@@ -479,6 +528,7 @@ impl App {
                         match self.player.play_decoder(dec) {
                             Ok(()) => {
                                 self.player.set_volume(self.volume);
+                                if let Some(d) = self.jam_pending_seek.take() { self.player.seek(d); }
                                 if self.pending_pause { self.player.pause(); self.pending_pause = false; }
                                 self.was_playing = true;
                             }
@@ -493,19 +543,22 @@ impl App {
             && self.player.finished() && !self.player.is_paused()
         {
             self.was_playing = false;
-            self.advance(false);
+            if !self.jam_is_guest() { self.advance(false); }
         }
         if let Some(until) = self.sleep_until
             && std::time::Instant::now() >= until {
                 self.sleep_until = None;
-                self.player.pause();
-                self.was_playing = false;
+                if !self.jam_is_guest() {
+                    self.player.pause();
+                    self.was_playing = false;
+                }
             }
         #[cfg(target_os = "android")]
         {
             self.sync_media_state();
             self.poll_media_cmd();
         }
+        self.jam_poll();
         ctx.request_repaint_after(Duration::from_millis(200));
     }
 
@@ -628,7 +681,7 @@ impl eframe::App for App {
             egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
         if back {
             match self.tab {
-                Tab::Player | Tab::Search | Tab::Downloads => self.tab = Tab::Home,
+                Tab::Player | Tab::Search | Tab::Downloads | Tab::Jam => self.tab = Tab::Home,
                 Tab::Home => std::process::exit(0),
             }
         }
@@ -675,8 +728,9 @@ impl eframe::App for App {
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let w = ui.available_width() / 4.0;
-                for (tab, icon, label) in [(Tab::Home, "⌂", "Home"), (Tab::Search, "\u{1F50D}", "Search"), (Tab::Downloads, "⬇", "Downloads"), (Tab::Player, "♪", "Player")] {
+                let w = ui.available_width() / 5.0;
+                let jam_lbl = if self.jam_unread > 0 { format!("Jam ({})", self.jam_unread) } else { "Jam".to_owned() };
+                for (tab, icon, label) in [(Tab::Home, "⌂", "Home".to_owned()), (Tab::Search, "\u{1F50D}", "Search".to_owned()), (Tab::Downloads, "⬇", "Downloads".to_owned()), (Tab::Jam, "🎧", jam_lbl), (Tab::Player, "♪", "Player".to_owned())] {
                     let selected = self.tab == tab;
                     let fill = if selected { ACCENT_DARK } else { egui::Color32::TRANSPARENT };
                     let txt = egui::RichText::new(format!("{icon}\n{label}")).size(12.0)
@@ -714,6 +768,7 @@ impl eframe::App for App {
                 Tab::Home => self.home_screen(ui),
                 Tab::Search => self.search_screen(ui),
                 Tab::Downloads => self.downloads_screen(ui),
+                Tab::Jam => self.jam_screen(ui),
                 Tab::Player => self.player_screen(ui),
             }
         });
@@ -967,9 +1022,13 @@ impl App {
         }
         if let Some(i) = play
             && let Some(t) = self.downloads.get(i).cloned() {
-                self.queue = self.downloads.clone();
-                self.play_queue_file(i, t);
-                self.tab = Tab::Player;
+                if self.jam_is_guest() {
+                    self.error = Some("You're in a Jam as a guest — downloaded songs play solo again after you leave the room.".into());
+                } else {
+                    self.queue = self.downloads.clone();
+                    self.play_queue_file(i, t);
+                    self.tab = Tab::Player;
+                }
             }
     }
 
@@ -1022,7 +1081,13 @@ impl App {
                     let r = ui.add(egui::Slider::new(&mut seek, 0.0..=dur.max(1.0)).show_value(false));
                     if r.drag_started() || r.dragged() { self.seek_drag = Some(seek); }
                     if r.drag_stopped() {
-                        self.player.seek(Duration::from_secs_f32(seek));
+                        if self.jam_is_guest() {
+                            if self.jam_control {
+                                if let Some(j) = &self.jam { j.request(crate::jam::Cmd::Seek { pos: (seek * 1000.0) as u64 }); }
+                            }
+                        } else {
+                            self.player.seek(Duration::from_secs_f32(seek));
+                        }
                         self.seek_drag = None;
                     }
                     ui.label(fmt_dur(dur));
@@ -1145,11 +1210,450 @@ impl App {
                     }
                     if let Some(idx) = remove { self.remove_from_queue(idx); }
                     if let Some(idx) = tapped {
-                        if let Some(t) = self.queue.get(idx).cloned() { self.play_queue(idx, t); }
+                        if self.jam_is_guest() {
+                            if self.jam_control {
+                                if let Some(j) = &self.jam { j.request(crate::jam::Cmd::Jump { index: idx }); }
+                            }
+                        } else if let Some(t) = self.queue.get(idx).cloned() { self.play_queue(idx, t); }
                     }
                 }
             }
         });
+    }
+
+    // -- Listen Together (Jam) -------------------------------------------
+
+    fn jam_is_host(&self) -> bool {
+        self.jam.is_some() && self.jam_am_host
+    }
+
+    fn jam_is_guest(&self) -> bool {
+        self.jam.is_some() && !self.jam_am_host
+    }
+
+    fn jam_cleanup(&mut self, status: &str) {
+        self.jam = None;
+        self.jam_am_host = false;
+        self.jam_you.clear();
+        self.jam_host_id.clear();
+        self.jam_members.clear();
+        self.jam_roles.clear();
+        self.jam_unread = 0;
+        self.jam_sig.clear();
+        self.jam_entries.clear();
+        self.jam_entry_vids.clear();
+        self.jam_pending_seek = None;
+        self.jam_chat_input.clear();
+        self.jam_status = status.to_owned();
+    }
+
+    fn jam_leave(&mut self, status: &str) {
+        if let Some(j) = self.jam.take() {
+            j.leave();
+        }
+        self.jam_cleanup(status);
+    }
+
+    /// Keep host queue-occurrence entries aligned with `self.queue`
+    /// (by position + video id), so guest adds keep their attribution
+    /// while local queue edits get fresh entries owned by the host.
+    fn jam_sync_entries(&mut self) {
+        let you = self.jam_you.clone();
+        let mut entries = Vec::with_capacity(self.queue.len());
+        let mut vids = Vec::with_capacity(self.queue.len());
+        for (i, t) in self.queue.iter().enumerate() {
+            let keep = self.jam_entry_vids.get(i).is_some_and(|v| v == &t.id);
+            let old = if keep { self.jam_entries.get(i).cloned().flatten() } else { None };
+            entries.push(Some(old.unwrap_or_else(|| crate::jam::QueueEntry::new(you.clone(), None))));
+            vids.push(t.id.clone());
+        }
+        self.jam_entries = entries;
+        self.jam_entry_vids = vids;
+    }
+
+    fn jam_room_state(&self) -> crate::jam::RoomState {
+        let mut by = HashMap::new();
+        let mut owner = HashMap::new();
+        for (i, t) in self.queue.iter().enumerate() {
+            if let Some(Some(e)) = self.jam_entries.get(i) {
+                owner.insert(t.id.clone(), e.owner.clone());
+                if let Some(name) = &e.by {
+                    by.insert(t.id.clone(), name.clone());
+                }
+            }
+        }
+        crate::jam::RoomState {
+            queue: self.queue.clone(),
+            index: self.qpos.unwrap_or(0),
+            by,
+            owner,
+            entries: self.jam_entries.clone(),
+            vid: self.now.as_ref().map(|t| t.id.clone()).unwrap_or_default(),
+            pos: self.player.pos().as_millis() as u64,
+            playing: self.buffering.is_none() && !self.player.is_paused() && !self.player.finished(),
+            guest_waiting: match self.jam_cap {
+                Some(n) => crate::jam::GuestCap::songs(n),
+                None => crate::jam::GuestCap::UNLIMITED,
+            },
+        }
+    }
+
+    fn jam_poll(&mut self) {
+        let mut events = Vec::new();
+        if let Some(j) = &self.jam {
+            while let Some(ev) = j.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            self.jam_on_event(ev);
+        }
+        if self.jam_is_host() {
+            self.jam_sync_entries();
+            let playing = self.buffering.is_none() && !self.player.is_paused() && !self.player.finished();
+            let mut sig = String::new();
+            for t in &self.queue {
+                sig.push_str(&t.id);
+                sig.push(',');
+            }
+            sig.push_str(&format!("|{:?}|{}|{}|{:?}", self.qpos, self.now.as_ref().map(|t| t.id.as_str()).unwrap_or(""), playing, self.jam_cap));
+            if sig != self.jam_sig {
+                self.jam_sig = sig;
+                let st = self.jam_room_state();
+                if let Some(j) = &self.jam {
+                    j.send_state(&st);
+                }
+            }
+            if self.now.is_some() && self.jam_tick_at.elapsed() >= Duration::from_secs(3) {
+                self.jam_tick_at = std::time::Instant::now();
+                let tick = crate::jam::Tick {
+                    vid: self.now.as_ref().map(|t| t.id.clone()).unwrap_or_default(),
+                    pos: self.player.pos().as_millis() as u64,
+                    playing,
+                };
+                if let Some(j) = &self.jam {
+                    j.send_tick(&tick);
+                }
+            }
+        }
+    }
+
+    fn jam_on_event(&mut self, ev: crate::jam::Event) {
+        use crate::jam::Event;
+        match ev {
+            Event::Welcome { you, host, control, queue, members, roles, chat } => {
+                self.jam_you = you;
+                self.jam_host_id = host;
+                self.jam_control = control;
+                self.jam_queue_ok = queue;
+                self.jam_members = members;
+                self.jam_roles = roles;
+                self.jam_chat = chat;
+                if self.jam_chat.len() > crate::jam::CHAT_KEPT {
+                    let d = self.jam_chat.len() - crate::jam::CHAT_KEPT;
+                    self.jam_chat.drain(..d);
+                }
+                self.jam_status = "Connected".to_owned();
+                self.jam_sig.clear();
+            }
+            Event::Members { host, members } => {
+                self.jam_host_id = host;
+                self.jam_members = members;
+            }
+            Event::Roles { roles } => self.jam_roles = roles,
+            Event::Control { on, queue } => {
+                self.jam_control = on;
+                self.jam_queue_ok = queue;
+            }
+            Event::State(state, at) => {
+                if self.jam_is_guest() {
+                    self.jam_apply_state(state, at);
+                }
+            }
+            Event::Tick(tick, at) => {
+                if self.jam_is_guest() {
+                    self.jam_apply_tick(&tick, at);
+                }
+            }
+            Event::Req { from, name, cmd } => {
+                if self.jam_am_host {
+                    self.jam_apply_req(from, name, cmd);
+                }
+            }
+            Event::Chat(m) => {
+                let mine = m.from == self.jam_you;
+                if !mine && self.tab != Tab::Jam {
+                    self.jam_unread += 1;
+                }
+                self.jam_chat.push(m);
+                if self.jam_chat.len() > crate::jam::CHAT_KEPT {
+                    let d = self.jam_chat.len() - crate::jam::CHAT_KEPT;
+                    self.jam_chat.drain(..d);
+                }
+            }
+            Event::Notice(text) => self.jam_status = text,
+            Event::Reconnecting => self.jam_status = "Reconnecting…".to_owned(),
+            Event::Closed(text) => self.jam_cleanup(&text),
+        }
+    }
+
+    fn jam_apply_playing(&mut self, playing: bool) {
+        if self.buffering.is_some() {
+            self.pending_pause = !playing;
+            return;
+        }
+        if playing && self.player.is_paused() && !self.player.finished() {
+            self.player.toggle();
+        } else if !playing && !self.player.is_paused() && !self.player.finished() {
+            self.player.pause();
+        }
+    }
+
+    fn jam_apply_state(&mut self, state: crate::jam::RoomState, at: std::time::Instant) {
+        self.jam_cap = state.guest_waiting.limit();
+        self.jam_entries = state.entries.clone();
+        self.jam_entry_vids = state.queue.iter().map(|t| t.id.clone()).collect();
+        if state.queue.is_empty() {
+            self.queue.clear();
+            self.qpos = None;
+            self.now = None;
+            self.buffering = None;
+            self.player.stop();
+            self.was_playing = false;
+            return;
+        }
+        let idx = state.index.min(state.queue.len() - 1);
+        let track = state.queue[idx].clone();
+        let same = self.qpos == Some(idx) && self.now.as_ref().is_some_and(|n| n.id == state.vid);
+        let target = state.position_at(at);
+        let playing = state.playing;
+        self.queue = state.queue;
+        if same {
+            let pos = self.player.pos();
+            if self.buffering.is_none() && pos.abs_diff(target) > Duration::from_millis(1500) {
+                self.player.seek(target);
+            }
+            self.jam_apply_playing(playing);
+        } else {
+            self.play_queue(idx, track);
+            self.jam_pending_seek = Some(target);
+            self.pending_pause = !playing;
+        }
+    }
+
+    fn jam_apply_tick(&mut self, tick: &crate::jam::Tick, at: std::time::Instant) {
+        let Some(now) = &self.now else { return };
+        if now.id != tick.vid {
+            return;
+        }
+        if self.buffering.is_none() {
+            let target = tick.position_at(at);
+            if self.player.pos().abs_diff(target) > Duration::from_millis(2000) {
+                self.player.seek(target);
+            }
+        }
+        self.jam_apply_playing(tick.playing);
+    }
+
+    fn jam_apply_req(&mut self, from: String, name: String, cmd: crate::jam::Cmd) {
+        use crate::jam::Cmd;
+        if cmd.is_control() && !self.jam_control {
+            return;
+        }
+        self.jam_sync_entries();
+        match cmd {
+            Cmd::Add { track } => {
+                if let Some(cap) = self.jam_cap {
+                    let cur = self.qpos.unwrap_or(0);
+                    let waiting = self.jam_entries.iter().skip(cur + 1).filter(|e| e.as_ref().is_some_and(|x| x.owner == from)).count();
+                    if waiting >= cap as usize {
+                        return;
+                    }
+                }
+                self.queue.push(track.clone());
+                self.jam_entries.push(Some(crate::jam::QueueEntry::new(from, Some(name))));
+                self.jam_entry_vids.push(track.id);
+            }
+            Cmd::Next { track } => match self.qpos {
+                Some(p) if self.now.is_some() => {
+                    self.queue.insert(p + 1, track.clone());
+                    self.jam_entries.insert(p + 1, Some(crate::jam::QueueEntry::new(from, Some(name))));
+                    self.jam_entry_vids.insert(p + 1, track.id);
+                }
+                _ => {
+                    self.queue = vec![track.clone()];
+                    self.jam_entries = vec![Some(crate::jam::QueueEntry::new(from, Some(name)))];
+                    self.jam_entry_vids = vec![track.id.clone()];
+                    self.play_queue(0, track);
+                }
+            },
+            Cmd::Toggle => self.toggle_pause(),
+            Cmd::Skip => self.next(),
+            Cmd::Prev => self.prev(),
+            Cmd::Seek { pos } => self.player.seek(Duration::from_millis(pos)),
+            Cmd::Jump { index } => {
+                if let Some(t) = self.queue.get(index).cloned() {
+                    self.play_queue(index, t);
+                }
+            }
+        }
+    }
+
+    fn jam_screen(&mut self, ui: &mut egui::Ui) {
+        self.jam_unread = 0;
+        ui.label(egui::RichText::new("Listen Together").size(26.0).strong());
+        ui.add_space(4.0);
+        if self.jam.is_none() {
+            ui.label(egui::RichText::new("Host a room or join friends with a 6-letter code — everyone hears the same song at the same moment, and you can chat while you listen. Works with KD Music on desktop too.").size(14.0).color(SUBTEXT));
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new("Your name in the room").size(14.0).color(SUBTEXT));
+            ui.add(egui::TextEdit::singleline(&mut self.jam_name).desired_width(ui.available_width()));
+            ui.add_space(12.0);
+            if ui.add(egui::Button::new("👑 Host a room").fill(ACCENT).min_size(egui::vec2(180.0, 46.0))).clicked() {
+                let name = self.jam_name.trim();
+                let name = if name.is_empty() { "KD Music Android".to_owned() } else { name.to_owned() };
+                let code = crate::jam::new_code();
+                self.jam = Some(crate::jam::Jam::start(code, true, name));
+                self.jam_am_host = true;
+                self.jam_entries.clear();
+                self.jam_entry_vids.clear();
+                self.jam_sig.clear();
+                self.jam_status = "Connecting…".to_owned();
+            }
+            ui.add_space(18.0);
+            ui.label(egui::RichText::new("Join with a code").size(14.0).color(SUBTEXT));
+            ui.add(egui::TextEdit::singleline(&mut self.jam_code_input).desired_width(ui.available_width()));
+            ui.add_space(8.0);
+            if ui.add(egui::Button::new("🎧 Join room").fill(CARD_FILL).min_size(egui::vec2(150.0, 44.0))).clicked() {
+                match crate::jam::normalize_code(&self.jam_code_input.clone()) {
+                    Some(code) => {
+                        let name = self.jam_name.trim();
+                        let name = if name.is_empty() { "KD Music Android".to_owned() } else { name.to_owned() };
+                        self.jam = Some(crate::jam::Jam::start(code, false, name));
+                        self.jam_am_host = false;
+                        self.jam_status = "Connecting…".to_owned();
+                    }
+                    None => self.jam_status = "That doesn't look like a room code (6 letters/digits).".to_owned(),
+                }
+            }
+            if !self.jam_status.is_empty() {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(&self.jam_status).size(14.0).color(SUBTEXT));
+            }
+            return;
+        }
+        let code = self.jam.as_ref().map(|j| j.code.clone()).unwrap_or_default();
+        ui.label(egui::RichText::new(format!("Room {code}")).size(20.0).strong());
+        ui.label(egui::RichText::new("Friends: open KD Music → Jam → enter this code").size(13.0).color(SUBTEXT));
+        ui.add_space(4.0);
+        let host_name = self.jam_members.iter().find(|m| m.id == self.jam_host_id).map(|m| m.name.clone());
+        let role_line = if self.jam_am_host {
+            "👑 You're hosting (King)".to_owned()
+        } else if let Some(n) = &host_name {
+            format!("🎧 Listening with {n}")
+        } else {
+            "🎧 Listening together".to_owned()
+        };
+        ui.label(egui::RichText::new(&role_line).size(15.0));
+        if !self.jam_status.is_empty() {
+            ui.label(egui::RichText::new(&self.jam_status).size(13.0).color(SUBTEXT));
+        }
+        ui.add_space(8.0);
+        if self.jam_am_host {
+            let mut changed = false;
+            if ui.checkbox(&mut self.jam_control, "Guests can control playback").changed() { changed = true; }
+            if ui.checkbox(&mut self.jam_queue_ok, "Guests can add songs").changed() { changed = true; }
+            if changed {
+                if let Some(j) = &self.jam { j.set_control(self.jam_control, self.jam_queue_ok); }
+            }
+            let cap_lbl = match self.jam_cap {
+                Some(n) => format!("Songs per guest: {n} waiting"),
+                None => "Songs per guest: unlimited".to_owned(),
+            };
+            if ui.add(egui::Button::new(cap_lbl).fill(CARD_FILL).min_size(egui::vec2(220.0, 40.0))).clicked() {
+                let opts: [Option<u32>; 6] = [Some(1), Some(2), Some(3), Some(5), Some(10), None];
+                let cur = opts.iter().position(|o| *o == self.jam_cap).unwrap_or(3);
+                self.jam_cap = opts[(cur + 1) % opts.len()];
+            }
+            ui.add_space(6.0);
+            let mut end = false;
+            let mut leave = false;
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new("End jam for everyone").fill(egui::Color32::from_rgb(0x7A, 0x2E, 0x2E)).min_size(egui::vec2(190.0, 42.0))).clicked() { end = true; }
+                if ui.add(egui::Button::new("Leave").fill(CARD_FILL).min_size(egui::vec2(90.0, 42.0))).clicked() { leave = true; }
+            });
+            if end {
+                if let Some(j) = &self.jam { j.end(); }
+                self.jam_leave("Jam ended.");
+                return;
+            }
+            if leave {
+                self.jam_leave("You left the room.");
+                return;
+            }
+        } else {
+            if ui.add(egui::Button::new("Leave room").fill(CARD_FILL).min_size(egui::vec2(130.0, 42.0))).clicked() {
+                self.jam_leave("You left the room.");
+                return;
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new("People").size(17.0).strong());
+        let members = self.jam_members.clone();
+        let you = self.jam_you.clone();
+        let host_id = self.jam_host_id.clone();
+        let roles = self.jam_roles.clone();
+        for m in &members {
+            ui.horizontal(|ui| {
+                let icon = if m.id == host_id { "👑 " } else if roles.get(&m.id).is_some_and(|r| r == crate::jam::ROLE_QUEEN) { "💗 " } else { "" };
+                let mut txt = format!("{icon}{}", m.name);
+                if m.id == you { txt.push_str(" (you)"); }
+                ui.label(egui::RichText::new(txt).size(15.0));
+                if self.jam_am_host && m.id != you {
+                    let is_queen = roles.get(&m.id).is_some_and(|r| r == crate::jam::ROLE_QUEEN);
+                    let lbl = if is_queen { "Remove 💗" } else { "Crown 💗" };
+                    if ui.add(egui::Button::new(lbl).fill(CARD_FILL).min_size(egui::vec2(100.0, 36.0))).clicked() {
+                        if let Some(j) = &self.jam {
+                            j.set_role(&m.id, if is_queen { None } else { Some(crate::jam::ROLE_QUEEN) });
+                        }
+                    }
+                }
+            });
+        }
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new("Room chat").size(17.0).strong());
+        egui::ScrollArea::vertical().id_salt("jamchat").max_height(240.0).show(ui, |ui| {
+            for msg in self.jam_chat.clone() {
+                let mine = msg.from == self.jam_you;
+                let is_queen = self.jam_roles.get(&msg.from).is_some_and(|r| r == crate::jam::ROLE_QUEEN);
+                let is_host = msg.from == self.jam_host_id;
+                let name_color = if is_queen { egui::Color32::from_rgb(0xFF, 0x7E, 0xB6) } else if is_host { ACCENT } else if mine { egui::Color32::WHITE } else { SUBTEXT };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(&msg.name).size(14.0).strong().color(name_color));
+                    ui.label(egui::RichText::new(&msg.text).size(14.0));
+                });
+            }
+            if self.jam_chat.is_empty() {
+                ui.label(egui::RichText::new("No messages yet — say hi!").size(14.0).color(SUBTEXT));
+            }
+        });
+        ui.add_space(6.0);
+        let resp = ui.horizontal(|ui| {
+            let r = ui.add_sized([ui.available_width() - 92.0, 40.0], egui::TextEdit::singleline(&mut self.jam_chat_input));
+            let clicked = ui.add(egui::Button::new("Send").fill(ACCENT).min_size(egui::vec2(80.0, 40.0))).clicked();
+            (r, clicked)
+        });
+        let (edit_resp, clicked) = (resp.inner.0, resp.inner.1);
+        let send_clicked = clicked;
+        let enter = edit_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if send_clicked || enter {
+            let text = std::mem::take(&mut self.jam_chat_input);
+            if let Some(j) = &self.jam {
+                if !j.send_chat(&text) {
+                    self.jam_chat_input = text;
+                }
+            }
+        }
     }
 
     /// One song row: artwork, title/artist, duration or live state.
@@ -1218,6 +1722,8 @@ impl App {
         let mut act_add: Option<Track> = None;
         let mut act_radio: Option<Track> = None;
         let mut act_download: Option<Track> = None;
+        let mut act_jam_add: Option<Track> = None;
+        let mut act_jam_next: Option<Track> = None;
         let menu_open_id = self.menu_track.as_ref().map(|t| t.id.clone());
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, t) in tracks.iter().enumerate() {
@@ -1237,6 +1743,10 @@ impl App {
                             let busy = self.downloading.contains_key(&row.id);
                             let dl_lbl = if downloaded { "⬇ Downloaded" } else if busy { "⬇ Downloading…" } else { "⬇ Download" };
                             if ui.add_enabled(!downloaded && !busy, egui::Button::new(dl_lbl).min_size(egui::vec2(0.0, 40.0))).clicked() { act_download = Some(row.clone()); }
+                            if self.jam_is_guest() && self.jam_queue_ok {
+                                if ui.add(egui::Button::new("🎧 Add to Jam").min_size(egui::vec2(0.0, 40.0))).clicked() { act_jam_add = Some(row.clone()); }
+                                if ui.add(egui::Button::new("🎧 Jam next").min_size(egui::vec2(0.0, 40.0))).clicked() { act_jam_next = Some(row.clone()); }
+                            }
                         });
                     });
                     ui.add_space(4.0);
@@ -1253,6 +1763,14 @@ impl App {
             self.downloading.insert(t.id.clone(), 0.0);
             self.menu_track = None;
             let _ = self.req_tx.send(Req::Download(t));
+        }
+        if let Some(t) = act_jam_add {
+            self.menu_track = None;
+            if let Some(j) = &self.jam { j.request(crate::jam::Cmd::Add { track: t }); }
+        }
+        if let Some(t) = act_jam_next {
+            self.menu_track = None;
+            if let Some(j) = &self.jam { j.request(crate::jam::Cmd::Next { track: t }); }
         }
         tapped
     }
