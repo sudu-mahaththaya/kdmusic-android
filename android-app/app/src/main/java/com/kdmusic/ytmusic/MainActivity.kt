@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -149,6 +150,7 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine) {
     val searchHolder = remember { SearchHolder() }
     var tab by remember { mutableIntStateOf(0) }
     var browse by remember { mutableStateOf<Pair<String, String>?>(null) }
+    BackHandler(enabled = browse != null) { browse = null }
     var msg by remember { mutableStateOf<String?>(null) }
     var dlVersion by remember { mutableIntStateOf(0) }
 
