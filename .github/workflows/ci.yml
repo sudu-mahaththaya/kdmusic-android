@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-test:
+    name: Rust core tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kdcore
+          key: kdcore-tests
+      - name: cargo test (kdcore)
+        run: cargo test --manifest-path kdcore/Cargo.toml
+
+  build-apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK + NDK
+        uses: android-actions/setup-android@v3
+      - name: Export ANDROID_HOME for build-apk.sh
+        run: |
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
+          sdkmanager "platforms;android-35" "ndk;27.2.12479018"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: kdcore-android
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      # Signing continuity: local builds sign with the stable key in
+      # dist/keys/debug.keystore (gitignored — never committed). For CI
+      # release builds, provide the same keystore as the base64-encoded
+      # repo secret KD_DEBUG_KEYSTORE so tag builds install as updates
+      # over side-loaded builds. Without it build-apk.sh generates a
+      # throwaway key (fine for PR/sha artifacts, NOT for releases).
+      - name: Restore stable signing key (release builds)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KD_DEBUG_KEYSTORE: ${{ secrets.KD_DEBUG_KEYSTORE }}
+        run: |
+          if [ -n "$KD_DEBUG_KEYSTORE" ]; then
+            mkdir -p dist/keys
+            printf '%s' "$KD_DEBUG_KEYSTORE" | base64 -d > dist/keys/debug.keystore
+            echo "Restored stable signing keystore from secret."
+          else
+            echo "::warning::KD_DEBUG_KEYSTORE secret not set — this release APK will be signed with a throwaway key and will NOT install over previous builds."
+          fi
+
+      - name: Build APK (./build-apk.sh)
+        run: ./build-apk.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kdmusic-apks-${{ github.sha }}
+          path: |
+            dist/kdmusic-android.apk
+            dist/kdmusic-android-arm64-v8a.apk
+            dist/kdmusic-android-armeabi-v7a.apk
+            dist/kdmusic-android-x86_64.apk
+          if-no-files-found: error
+
+      - name: Attach APKs to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/kdmusic-android.apk
+            dist/kdmusic-android-arm64-v8a.apk
+            dist/kdmusic-android-armeabi-v7a.apk
+            dist/kdmusic-android-x86_64.apk

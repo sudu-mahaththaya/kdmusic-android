@@ -8,9 +8,17 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +34,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -52,6 +62,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -86,6 +97,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,13 +106,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -112,8 +130,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
     // Pending deep link (cold start intent or onNewIntent); consumed by KdApp.
@@ -163,6 +186,7 @@ private class Actions(
     val openCard: (Card) -> Unit,
     val showMsg: (String) -> Unit,
     val openPlayerTab: () -> Unit,
+    val openSettings: () -> Unit,
 )
 
 @Composable
@@ -172,7 +196,10 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHan
     val searchHolder = remember { SearchHolder() }
     var tab by remember { mutableIntStateOf(0) }
     var browse by remember { mutableStateOf<Pair<String, String>?>(null) }
-    BackHandler(enabled = browse != null) { browse = null }
+    var showSettings by remember { mutableStateOf(false) }
+    BackHandler(enabled = browse != null || showSettings) {
+        if (showSettings) showSettings = false else browse = null
+    }
     var msg by remember { mutableStateOf<String?>(null) }
     var dlVersion by remember { mutableIntStateOf(0) }
 
@@ -245,6 +272,7 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHan
             openCard = { c -> browse = c.browseId to c.title },
             showMsg = { s -> showMsg(s) },
             openPlayerTab = { tab = 4 },
+            openSettings = { showSettings = true },
         )
     }
 
@@ -284,9 +312,11 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHan
 
     Box(Modifier.fillMaxSize().background(KdColors.Bg)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Box(Modifier.weight(1f)) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+              Box(Modifier.fillMaxSize().widthIn(max = 700.dp)) {
                 val b = browse
                 when {
+                    showSettings -> SettingsScreen(repo, engine, actions) { showSettings = false }
                     b != null -> DetailScreen(b.first, b.second, repo, actions) { browse = null }
                     tab == 0 -> HomeScreen(repo, actions)
                     tab == 1 -> SearchScreen(repo, actions, searchHolder)
@@ -294,10 +324,12 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHan
                     tab == 3 -> JamScreen(jam, repo, actions)
                     else -> PlayerScreen(repo, engine, jam, actions)
                 }
+              }
             }
             if (msg != null) {
                 Surface(
-                    color = KdColors.CardLight,
+                    color = KdColors.Card.copy(alpha = 0.94f),
+                    shadowElevation = 6.dp,
                     shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -309,10 +341,10 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHan
                     )
                 }
             }
-            if (engine.currentTrack() != null && tab != 4 && browse == null) {
+            if (engine.currentTrack() != null && tab != 4 && browse == null && !showSettings) {
                 MiniPlayer(engine, actions) { tab = 4 }
             }
-            NavigationBar(containerColor = KdColors.Card) {
+            NavigationBar(containerColor = KdColors.Card, tonalElevation = 2.dp) {
                 val itemColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = KdColors.Sky,
                     selectedTextColor = KdColors.Sky,
@@ -322,28 +354,28 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHan
                 )
                 NavigationBarItem(
                     selected = tab == 0 && browse == null,
-                    onClick = { tab = 0; browse = null },
+                    onClick = { tab = 0; browse = null; showSettings = false },
                     icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
                     label = { Text("Home") },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = tab == 1 && browse == null,
-                    onClick = { tab = 1; browse = null },
+                    onClick = { tab = 1; browse = null; showSettings = false },
                     icon = { Icon(Icons.Filled.Search, contentDescription = "Search") },
                     label = { Text("Search") },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = tab == 2 && browse == null,
-                    onClick = { tab = 2; browse = null },
+                    onClick = { tab = 2; browse = null; showSettings = false },
                     icon = { Icon(Icons.Filled.Download, contentDescription = "Downloads") },
                     label = { Text("Downloads") },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = tab == 3 && browse == null,
-                    onClick = { tab = 3; browse = null },
+                    onClick = { tab = 3; browse = null; showSettings = false },
                     icon = {
                         BadgedBox(badge = {
                             if (jam.active) Badge(containerColor = KdColors.Pink) { Text("•") }
@@ -356,7 +388,7 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHan
                 )
                 NavigationBarItem(
                     selected = tab == 4,
-                    onClick = { tab = 4; browse = null },
+                    onClick = { tab = 4; browse = null; showSettings = false },
                     icon = { Icon(Icons.Filled.QueueMusic, contentDescription = "Player") },
                     label = { Text("Player") },
                     colors = itemColors,
@@ -373,6 +405,7 @@ private fun TrackRow(
     track: Track,
     actions: Actions,
     isCurrent: Boolean = false,
+    subtitleExtra: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -381,12 +414,12 @@ private fun TrackRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = "Play ${track.title}" }
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .semantics { contentDescription = "Play ${track.title}" },
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(track.thumb, Modifier.size(56.dp), corner = 12)
+        Artwork(track.thumb, Modifier.size(56.dp), corner = 28)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -398,7 +431,7 @@ private fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                track.artistLine(),
+                track.artistLine() + (subtitleExtra?.let { " · added by $it" } ?: ""),
                 color = KdColors.Dim,
                 fontSize = 13.sp,
                 maxLines = 1,
@@ -523,9 +556,19 @@ private fun HomeScreen(repo: CoreRepo, actions: Actions) {
         error != null -> ErrorBox(error!!) { attempt++ }
         else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                Column(Modifier.padding(start = 16.dp, top = 24.dp, bottom = 4.dp)) {
-                    Text("Good evening", color = KdColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    Text("Made for you · KD Music", color = KdColors.Dim, fontSize = 15.sp)
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 24.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TriangleMark(Modifier.size(42.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("KD MUSIC", color = KdColors.Text, fontSize = 21.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                        Text("YT Music", color = KdColors.Dim, fontSize = 12.sp)
+                    }
+                    IconButton(onClick = { actions.openSettings() }, Modifier.size(48.dp)) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = KdColors.Dim)
+                    }
                 }
             }
             if (cards.isNotEmpty()) {
@@ -730,7 +773,7 @@ private fun SearchScreen(repo: CoreRepo, actions: Actions, holder: SearchHolder)
                             Modifier.fillMaxWidth().clickable { actions.openCard(card) }.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Artwork(card.thumb, Modifier.size(56.dp), corner = 12)
+                            Artwork(card.thumb, Modifier.size(56.dp), corner = 28)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(card.title, color = KdColors.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -863,7 +906,7 @@ private fun DownloadsScreen(repo: CoreRepo, engine: PlayerEngine, actions: Actio
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                     Icon(Icons.Filled.Download, contentDescription = null, tint = KdColors.Dim, modifier = Modifier.size(48.dp))
                     Text("No downloads yet", color = KdColors.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-                    Text("Open a song's ⋮ menu and tap Download to save it here.", color = KdColors.Dim, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+                    Text("Open a song's options menu and tap Download to save it here.", color = KdColors.Dim, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
                 }
             }
             else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -888,6 +931,115 @@ private fun DownloadsScreen(repo: CoreRepo, engine: PlayerEngine, actions: Actio
                         },
                     ) { actions.playFromList(items, idx) }
                 }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+@Composable
+private fun SettingsScreen(repo: CoreRepo, engine: PlayerEngine, actions: Actions, onBack: () -> Unit) {
+    var sleepDefault by remember { mutableIntStateOf(engine.sleepDefaultMinutes) }
+    var dlCount by remember { mutableIntStateOf(0) }
+    var dlBytes by remember { mutableLongStateOf(0L) }
+    var dlDir by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+            .getOrNull() ?: "—"
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching {
+            val items = repo.listDownloads()
+            var total = 0L
+            var dir: String? = null
+            for (t in items) {
+                val p = repo.downloadedPath(t.id)
+                if (p.isNotEmpty()) {
+                    total += java.io.File(p).length()
+                    if (dir == null) dir = java.io.File(p).parent
+                }
+            }
+            dlCount = items.size
+            dlBytes = total
+            dlDir = dir
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, Modifier.size(48.dp)) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = KdColors.Text)
+            }
+            Text("Settings", color = KdColors.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+            item { SectionTitle("Sleep timer default") }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (m in listOf(0, 15, 30, 45, 60)) {
+                        FilterChip(
+                            selected = sleepDefault == m,
+                            onClick = {
+                                sleepDefault = m
+                                engine.setSleepDefault(m)
+                                engine.setSleepTimer(m)
+                                actions.showMsg(if (m > 0) "Sleep timer default: $m minutes" else "Sleep timer default off")
+                            },
+                            label = { Text(if (m == 0) "Off" else "${m}m") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = KdColors.Card,
+                                selectedContainerColor = KdColors.Blue,
+                                labelColor = KdColors.Text,
+                                selectedLabelColor = Color.White,
+                            ),
+                        )
+                    }
+                }
+                Text(
+                    "Arms automatically when a song starts playing. The 🌙 button on the Player overrides it for the current session.",
+                    color = KdColors.Dim, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
+            item { SectionTitle("Downloads") }
+            item {
+                if (dlCount == 0) {
+                    Text(
+                        "No downloads yet — songs saved from a track's options menu live here and play offline.",
+                        color = KdColors.Dim, fontSize = 14.sp,
+                    )
+                } else {
+                    Text(
+                        "$dlCount songs · ${dlBytes / 1_000_000} MB on this phone",
+                        color = KdColors.Text, fontSize = 15.sp,
+                    )
+                    val dir = dlDir
+                    if (!dir.isNullOrEmpty()) {
+                        Text(dir, color = KdColors.Faint, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    Text(
+                        "App-private storage — no files are written anywhere else.",
+                        color = KdColors.Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+            item { SectionTitle("Audio") }
+            item {
+                Text(
+                    "Streaming uses AAC (128 kbps) resolved by the Rust core. Opus, EQ and crossfade arrive with the Media3 engine upgrade.",
+                    color = KdColors.Dim, fontSize = 14.sp,
+                )
+            }
+            item { SectionTitle("About") }
+            item {
+                Text("KD Music Android $version", color = KdColors.Text, fontSize = 15.sp)
+                Text(
+                    "GPL-3.0 · Rust core via UniFFI + Jetpack Compose. Jam rooms are byte-compatible with desktop KD Music — host on your phone, join from your computer (or the other way round).",
+                    color = KdColors.Dim, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp),
+                )
             }
         }
     }
@@ -1038,7 +1190,7 @@ private fun JamScreen(jam: JamController, repo: CoreRepo, actions: Actions) {
         }
 
         Text("People (${jam.members.size})", color = KdColors.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
-        LazyColumn(Modifier.fillMaxWidth().weight(0.32f)) {
+        LazyColumn(Modifier.fillMaxWidth().height(168.dp)) {
             items(jam.members, key = { it.id }) { member ->
                 val isQueen = jam.roles[member.id] == "queen"
                 val isKing = member.id == jam.hostId
@@ -1052,7 +1204,7 @@ private fun JamScreen(jam: JamController, repo: CoreRepo, actions: Actions) {
                     ) {
                         Text(
                             member.name.trim().firstOrNull()?.uppercase() ?: "?",
-                            color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            color = if (isQueen) Color.White else KdColors.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         )
                     }
                     Spacer(Modifier.width(10.dp))
@@ -1098,7 +1250,7 @@ private fun JamScreen(jam: JamController, repo: CoreRepo, actions: Actions) {
                         color = if (mine) KdColors.Blue else KdColors.Card,
                         shape = RoundedCornerShape(16.dp),
                     ) {
-                        Text(c.text, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                        Text(c.text, color = if (mine) Color.White else KdColors.Text, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                     }
                 }
             }
@@ -1141,12 +1293,12 @@ private fun JamScreen(jam: JamController, repo: CoreRepo, actions: Actions) {
 @Composable
 private fun MiniPlayer(engine: PlayerEngine, actions: Actions, onOpen: () -> Unit) {
     val t = engine.currentTrack() ?: return
-    Surface(color = KdColors.Card, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+    Surface(color = KdColors.Card, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
         Row(
             Modifier.clip(RoundedCornerShape(16.dp)).clickable { onOpen() }.padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Artwork(t.thumb, Modifier.size(48.dp), corner = 10)
+            Artwork(t.thumb, Modifier.size(48.dp), corner = 24)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(t.title, color = KdColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1163,6 +1315,85 @@ private fun MiniPlayer(engine: PlayerEngine, actions: Actions, onOpen: () -> Uni
                 Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = KdColors.Text, modifier = Modifier.size(30.dp))
             }
         }
+    }
+}
+
+/** Trigon brand mark: gradient triangle outline with a center dot. */
+@Composable
+private fun TriangleMark(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val cx = size.width / 2f
+        val pad = size.minDimension * 0.08f
+        val top = Offset(cx, pad)
+        val left = Offset(pad, size.height - pad)
+        val right = Offset(size.width - pad, size.height - pad)
+        val path = Path().apply {
+            moveTo(top.x, top.y)
+            lineTo(right.x, right.y)
+            lineTo(left.x, left.y)
+            close()
+        }
+        val brush = Brush.linearGradient(listOf(KdColors.Sky, KdColors.Pink), start = left, end = right)
+        drawPath(path, brush, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(KdColors.Pink, radius = 2.5.dp.toPx(), center = Offset(cx, size.height * 0.62f))
+    }
+}
+
+/** Player hero (Trigon concept): circular artwork disc centered in an
+ *  iridescent triangle prism, sonar waveform bars behind it. */
+@Composable
+private fun PlayerHeroArtwork(thumb: String?) {
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.12f), contentAlignment = Alignment.Center) {
+        val disc = minOf(maxWidth * 0.62f, 280.dp)
+        var discScale by remember(thumb) { mutableStateOf(0.92f) }
+        LaunchedEffect(thumb) { discScale = 1f }
+        val settledScale by animateFloatAsState(
+            targetValue = discScale,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 300f),
+            label = "discSettle",
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val bars = 25
+            val maxBarH = size.height * 0.66f
+            for (i in 0 until bars) {
+                val fx = (i - (bars - 1) / 2f) / ((bars - 1) / 2f)
+                val h = maxBarH * (0.18f + 0.82f * abs(sin(fx * 3.1f)) * (1f - abs(fx) * 0.55f))
+                val x = cx + fx * size.width * 0.40f
+                val col = if (fx < 0f) KdColors.Sky else KdColors.Pink
+                drawLine(
+                    col.copy(alpha = 0.28f),
+                    Offset(x, cy - h / 2f),
+                    Offset(x, cy + h / 2f),
+                    strokeWidth = 3.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+            val triW = size.width * 0.80f
+            val triH = triW * 0.84f
+            val top = Offset(cx, cy - triH / 2f)
+            val left = Offset(cx - triW / 2f, cy + triH / 2f)
+            val right = Offset(cx + triW / 2f, cy + triH / 2f)
+            val path = Path().apply {
+                moveTo(top.x, top.y)
+                lineTo(right.x, right.y)
+                lineTo(left.x, left.y)
+                close()
+            }
+            val brush = Brush.linearGradient(
+                listOf(KdColors.Sky, KdColors.Blue, KdColors.Pink),
+                start = left,
+                end = right,
+            )
+            drawPath(path, brush, alpha = 0.10f)
+            drawPath(
+                path,
+                brush,
+                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+        Artwork(thumb, Modifier.size(disc).graphicsLayer { scaleX = settledScale; scaleY = settledScale }, corner = 140)
     }
 }
 
@@ -1255,6 +1486,12 @@ private fun PlayerSeekBar(
             radius = thumbR,
             center = Offset(thumbX, cy),
         )
+        drawCircle(
+            color = KdColors.Text.copy(alpha = 0.28f),
+            radius = thumbR,
+            center = Offset(thumbX, cy),
+            style = Stroke(width = 1.5.dp.toPx()),
+        )
     }
 }
 
@@ -1268,6 +1505,9 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
     var lyricsLoadedForId by remember { mutableStateOf<String?>(null) }
     var dragPos by remember { mutableStateOf<Long?>(null) }
     val listState = rememberLazyListState()
+    var followLyrics by remember { mutableStateOf(true) }
+    var resumeFollowJob by remember { mutableStateOf<Job?>(null) }
+    val followOffsetPx = with(LocalDensity.current) { (-160).dp.roundToPx() }
 
     LaunchedEffect(track?.id, showLyrics) {
         val t = track ?: return@LaunchedEffect
@@ -1285,23 +1525,6 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
             }
         }
     }
-    LaunchedEffect(showLyrics) {
-        if (showLyrics) listState.animateScrollToItem(1)
-    }
-
-    if (track == null) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = KdColors.Dim, modifier = Modifier.size(64.dp))
-                Text("Nothing playing yet", color = KdColors.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-                Text("Pick a song from Home or Search and it lands here.", color = KdColors.Dim, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
-            }
-        }
-        return
-    }
-
-    val duration = max(1L, engine.durationMs)
-    val pos = (dragPos ?: engine.positionMs).coerceIn(0L, duration)
     val posSec = engine.positionMs / 1000f
     var activeLyric = -1
     if (showLyrics) {
@@ -1311,11 +1534,60 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
         }
     }
 
+    // Lyrics auto-follow (desktop behavior): keep the active line in view.
+    // A manual scroll pauses following for 8s; a track change re-enables it.
+    LaunchedEffect(track?.id) { followLyrics = true }
+    LaunchedEffect(listState) {
+        val collectScope = this
+        listState.interactionSource.interactions.collect(object : FlowCollector<Interaction> {
+            override suspend fun emit(value: Interaction) {
+                when (value) {
+                    is DragInteraction.Start -> {
+                        followLyrics = false
+                        resumeFollowJob?.cancel()
+                    }
+                    is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                        resumeFollowJob?.cancel()
+                        resumeFollowJob = collectScope.launch {
+                            delay(8_000)
+                            followLyrics = true
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        })
+    }
+    LaunchedEffect(showLyrics, activeLyric, followLyrics) {
+        if (!showLyrics || !followLyrics) return@LaunchedEffect
+        when {
+            activeLyric >= 0 && lyrics.isNotEmpty() && !lyricsLoading ->
+                // Item 0 is the player header, 1 the "Lyrics" title, so
+                // lyric i sits at list index i + 2 (when lyrics are shown).
+                listState.animateScrollToItem(activeLyric + 2, followOffsetPx)
+            activeLyric < 0 -> listState.animateScrollToItem(1)
+        }
+    }
+
+    if (track == null) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                TriangleMark(Modifier.size(76.dp))
+                Text("Nothing playing yet", color = KdColors.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
+                Text("Pick a song from Home or Search and it lands here.", color = KdColors.Dim, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+        return
+    }
+
+    val duration = max(1L, engine.durationMs)
+    val pos = (dragPos ?: engine.positionMs).coerceIn(0L, duration)
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(
-                colors = listOf(KdColors.CardLight.copy(alpha = 0.45f), Color.Transparent),
+                colors = listOf(KdColors.Pink.copy(alpha = 0.10f), KdColors.Sky.copy(alpha = 0.06f), Color.Transparent),
                 startY = 0f,
                 endY = 1000f,
             )
@@ -1324,7 +1596,7 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
-            Artwork(track.thumb, Modifier.fillMaxWidth().aspectRatio(1.15f), corner = 28)
+            PlayerHeroArtwork(track.thumb)
             Spacer(Modifier.height(18.dp))
             Text(track.title, color = KdColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val linkedArtist = track.artists.indices.firstOrNull { track.artistIds.getOrNull(it)?.isNotEmpty() == true }
@@ -1343,18 +1615,7 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
             if (engine.error != null) {
                 Text(engine.error!!, color = KdColors.Pink, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
             }
-            Spacer(Modifier.height(10.dp))
-            PlayerSeekBar(
-                positionMs = pos,
-                durationMs = duration,
-                onDrag = { dragPos = it },
-                onSeek = { actions.seek(it) },
-            )
-            Row(Modifier.fillMaxWidth()) {
-                Text(fmtMs(pos), color = KdColors.Dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                Text(fmtMs(duration), color = KdColors.Dim, fontSize = 13.sp)
-            }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(16.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1370,24 +1631,32 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
                     Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = KdColors.Text, modifier = Modifier.size(36.dp))
                 }
                 Box(
-                    Modifier.size(76.dp).clip(CircleShape).background(KdColors.Blue).clickable { actions.toggle() }
+                    Modifier.size(76.dp).shadow(10.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(KdColors.Card).clickable { actions.toggle() }
                         .semantics { contentDescription = if (engine.isPlaying) "Pause" else "Play" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (engine.isLoading) {
-                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(34.dp))
-                    } else if (engine.isPlaying) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(width = 7.dp, height = 26.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
-                            Box(Modifier.size(width = 7.dp, height = 26.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+                    AnimatedContent(
+                        targetState = when {
+                            engine.isLoading -> "loading"
+                            engine.isPlaying -> "pause"
+                            else -> "play"
+                        },
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "transportGlyph",
+                    ) { glyph ->
+                        when (glyph) {
+                            "loading" -> CircularProgressIndicator(color = KdColors.Blue, modifier = Modifier.size(34.dp))
+                            "pause" -> Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(width = 7.dp, height = 26.dp).clip(RoundedCornerShape(2.dp)).background(KdColors.Text))
+                                Box(Modifier.size(width = 7.dp, height = 26.dp).clip(RoundedCornerShape(2.dp)).background(KdColors.Text))
+                            }
+                            else -> Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = KdColors.Text,
+                                modifier = Modifier.size(44.dp),
+                            )
                         }
-                    } else {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(44.dp),
-                        )
                     }
                 }
                 IconButton(onClick = { actions.next() }, modifier = Modifier.size(60.dp)) {
@@ -1404,6 +1673,17 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
                         modifier = Modifier.size(26.dp),
                     )
                 }
+            }
+            Spacer(Modifier.height(14.dp))
+            PlayerSeekBar(
+                positionMs = pos,
+                durationMs = duration,
+                onDrag = { dragPos = it },
+                onSeek = { actions.seek(it) },
+            )
+            Row(Modifier.fillMaxWidth()) {
+                Text(fmtMs(pos), color = KdColors.Dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(fmtMs(duration), color = KdColors.Dim, fontSize = 13.sp)
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1474,6 +1754,7 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
             TrackRow(
                 t, actions,
                 isCurrent = isCurrent,
+                subtitleExtra = if (jam.active) jam.byByVid[t.id] else null,
                 trailing = if (!jam.isGuest) {
                     {
                         IconButton(

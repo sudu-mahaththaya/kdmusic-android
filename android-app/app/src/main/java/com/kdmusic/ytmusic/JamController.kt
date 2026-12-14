@@ -63,7 +63,9 @@ class JamController(
     private var pollJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val ownerByVid = mutableMapOf<String, String>()
-    private val byByVid = mutableMapOf<String, String>()
+    /** videoId -> display name of who added it (queue attributions). */
+    var byByVid by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
     private var lastTickMs = 0L
 
     fun connect(create: Boolean, roomCode: String, name: String) {
@@ -83,7 +85,7 @@ class JamController(
         youId = ""
         hostId = ""
         ownerByVid.clear()
-        byByVid.clear()
+        byByVid = emptyMap()
         if (create) {
             engine.onPlaybackChanged = { broadcastState() }
             broadcastState()
@@ -180,7 +182,7 @@ class JamController(
     }
 
     fun noteHostAdded(track: Track) {
-        byByVid[track.id] = displayName
+        byByVid = byByVid + (track.id to displayName)
         ownerByVid[track.id] = youId.ifEmpty { "host" }
         if (isHost) broadcastState()
     }
@@ -323,7 +325,7 @@ class JamController(
                 val mine = engine.queue.count { ownerByVid[it.id] == from }
                 if (cap != null && mine >= cap) return
                 ownerByVid[track.id] = from
-                byByVid[track.id] = name
+                byByVid = byByVid + (track.id to name)
                 if (cmd.optString("k") == "next" && engine.index >= 0) {
                     val mutable = engine.queue.toMutableList()
                     mutable.add(engine.index + 1, track)

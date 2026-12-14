@@ -15,6 +15,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private const val PREFS_NAME = "kd_settings"
+private const val KEY_SLEEP_DEFAULT = "sleep_default_min"
+
 /**
  * Native playback engine: android.media.MediaPlayer streaming the AAC
  * URLs resolved by the Rust core (or local download files).
@@ -48,6 +51,10 @@ class PlayerEngine(
     /** -1 off, otherwise minutes remaining (UI-set). */
     var sleepMinutes by mutableIntStateOf(-1)
         private set
+    /** Persisted sleep-timer default (Settings): minutes, 0 = off. Armed
+     *  when a track starts playing with no timer running. */
+    var sleepDefaultMinutes by mutableIntStateOf(0)
+        private set
     /** A–B practice loop points (ms); null = unset. Tap A–B chip: set A, set B, clear. */
     var loopA by mutableStateOf<Long?>(null)
         private set
@@ -70,6 +77,9 @@ class PlayerEngine(
     private var prepared = false
 
     init {
+        sleepDefaultMinutes = appContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_SLEEP_DEFAULT, 0)
         mp.setOnCompletionListener { onTrackCompleted() }
         mp.setOnErrorListener { _, what, extra ->
             error = "Playback error ($what/$extra)"
@@ -187,6 +197,9 @@ class PlayerEngine(
                         applySpeed()
                     } catch (_: Exception) { }
                     if (autoplay) {
+                        if (sleepDeadlineMs == 0L && sleepDefaultMinutes > 0) {
+                            setSleepTimer(sleepDefaultMinutes)
+                        }
                         mp.start()
                         isPlaying = true
                         PlaybackService.ensureStarted(appContext)
@@ -352,6 +365,14 @@ class PlayerEngine(
     fun setSleepTimer(minutes: Int) {
         sleepMinutes = minutes
         sleepDeadlineMs = if (minutes > 0) System.currentTimeMillis() + minutes * 60_000L else 0L
+    }
+
+    /** Persist the Settings default (0 = off). Does not arm a timer itself;
+     *  Settings also calls [setSleepTimer] so the choice applies right away. */
+    fun setSleepDefault(minutes: Int) {
+        sleepDefaultMinutes = minutes
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_SLEEP_DEFAULT, minutes).apply()
     }
 
     fun stopPlayback() {

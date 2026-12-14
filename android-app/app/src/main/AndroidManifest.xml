@@ -9,7 +9,7 @@
 
     <application
         android:label="KD Music"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.KdMusic"
         android:allowBackup="true"
         android:supportsRtl="true">
 

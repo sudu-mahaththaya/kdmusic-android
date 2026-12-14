@@ -12,8 +12,8 @@ android {
         applicationId = "com.kdmusic.ytmusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.6.1"
+        versionCode = 11
+        versionName = "0.6.2"
         // libkdcore.so is built by cargo (see ../build-apk.sh) into jniLibs.
         // ABI selection lives in `splits` below (per-ABI APKs).
         packaging {
