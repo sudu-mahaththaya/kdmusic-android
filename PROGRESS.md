@@ -107,9 +107,13 @@ Design system: `DESIGN.md` (tokens live in `Theme.kt` `KdColors` — update both
 
 ## TODO / known issues (resume here)
 
-- [ ] Ship v0.6.2: `git push`, tag `v0.6.2` (versionName/versionCode
-      already bumped), first CI run, GitHub release with per-ABI APKs —
-      **needs approval** (push/tag are outward-facing)
+- [x] Ship v0.6.2 (2026-12-14): pushed main, set the `KD_DEBUG_KEYSTORE`
+      secret (CI release APK cert verified identical to the local stable
+      key, so it installs as an update), tagged `v0.6.2` → GitHub release
+      with per-ABI APKs. First CI runs needed two fixes, both in-tree and
+      green since: `contents: write` permission for the release upload,
+      and dropping `android-actions/setup-android` (its legacy `tools`
+      package was removed upstream) for the runner SDK + `sdkmanager`
 - [ ] Re-verify Downloads flow end-to-end (list was empty at last check;
       code unchanged this sprint, empty state renders correctly)
 - [ ] 0.7 leftovers: podcast search filter + episode rows (needs live
