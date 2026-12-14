@@ -768,6 +768,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -796,6 +798,8 @@ internal interface UniffiLib : Library {
     fun uniffi_kdcore_fn_method_core_download_track(`ptr`: Pointer,`trackJsonStr`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_kdcore_fn_method_core_downloaded_path(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_kdcore_fn_method_core_fetch_charts(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_kdcore_fn_method_core_fetch_home(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -963,6 +967,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_kdcore_checksum_method_core_downloaded_path(
     ): Short
+    fun uniffi_kdcore_checksum_method_core_fetch_charts(
+    ): Short
     fun uniffi_kdcore_checksum_method_core_fetch_home(
     ): Short
     fun uniffi_kdcore_checksum_method_core_fetch_lyrics(
@@ -1032,6 +1038,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_kdcore_checksum_method_core_downloaded_path() != 32883.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_kdcore_checksum_method_core_fetch_charts() != 63587.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_kdcore_checksum_method_core_fetch_home() != 9612.toShort()) {
@@ -1456,6 +1465,8 @@ public interface CoreInterface {
     
     fun `downloadedPath`(`videoId`: kotlin.String): kotlin.String
     
+    fun `fetchCharts`(): kotlin.String
+    
     fun `fetchHome`(): kotlin.String
     
     fun `fetchLyrics`(`videoId`: kotlin.String, `title`: kotlin.String, `artist`: kotlin.String, `durationSecs`: kotlin.Long): kotlin.String
@@ -1609,6 +1620,19 @@ open class Core: Disposable, AutoCloseable, CoreInterface {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_kdcore_fn_method_core_downloaded_path(
         it, FfiConverterString.lower(`videoId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `fetchCharts`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_kdcore_fn_method_core_fetch_charts(
+        it, _status)
 }
     }
     )

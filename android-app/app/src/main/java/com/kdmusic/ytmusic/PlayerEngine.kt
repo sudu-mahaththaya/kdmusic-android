@@ -48,6 +48,11 @@ class PlayerEngine(
     /** -1 off, otherwise minutes remaining (UI-set). */
     var sleepMinutes by mutableIntStateOf(-1)
         private set
+    /** A–B practice loop points (ms); null = unset. Tap A–B chip: set A, set B, clear. */
+    var loopA by mutableStateOf<Long?>(null)
+        private set
+    var loopB by mutableStateOf<Long?>(null)
+        private set
     var error by mutableStateOf<String?>(null)
         private set
 
@@ -82,6 +87,11 @@ class PlayerEngine(
                         positionMs = mp.currentPosition.toLong()
                         if (mp.duration > 0) durationMs = mp.duration.toLong()
                     } catch (_: Exception) { }
+                    val a = loopA
+                    val b = loopB
+                    if (a != null && b != null && positionMs >= b) {
+                        try { mp.seekTo(a.toInt()); positionMs = a } catch (_: Exception) { }
+                    }
                 }
                 if (sleepDeadlineMs > 0 && System.currentTimeMillis() >= sleepDeadlineMs) {
                     sleepDeadlineMs = 0
@@ -152,6 +162,8 @@ class PlayerEngine(
     fun loadCurrent(autoplay: Boolean, startPosMs: Long = 0L) {
         val track = currentTrack() ?: return
         val seq = ++loadSeq
+        loopA = null
+        loopB = null
         prepared = false
         isLoading = true
         error = null
@@ -316,6 +328,18 @@ class PlayerEngine(
         val i = speeds.indexOf(speed)
         speed = speeds[(i + 1) % speeds.size]
         applySpeed()
+    }
+
+    /** A–B chip tap: set A → set B (looping starts) → clear. Returns a status line. */
+    fun cycleABLoop(): String {
+        val pos = try { if (prepared) mp.currentPosition.toLong() else positionMs } catch (_: Exception) { positionMs }
+        val a = loopA
+        return when {
+            a == null -> { loopA = pos; "A–B: A set — tap again for B" }
+            loopB == null && pos > a -> { loopB = pos; "A–B loop on" }
+            loopB == null -> { loopA = pos; "A–B: A moved — tap again for B" }
+            else -> { loopA = null; loopB = null; "A–B loop off" }
+        }
     }
 
     private fun applySpeed() {

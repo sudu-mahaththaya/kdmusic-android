@@ -47,6 +47,11 @@ Build: `./build-apk.sh` → `dist/kdmusic-android.apk`. Old egui builder: `build
       - Deep links: `music.youtube.com/watch|playlist|channel|browse` +
         `youtu.be` VIEW intents; watch resolves via core `song_by_id`
         (verified: watch link → playing, incl. while app already open)
+- [x] Phase 2 (verified on device): Share in track ⋮ menu (system chooser
+      with watch URL), A–B loop chip in Player (set A → set B → wraps;
+      third tap clears), Related shelf at the bottom of Detail pages
+      (radio from first track, page tracks excluded), Charts section on
+      Home (`FEmusic_charts` cards + top songs; core `charts()` + FFI)
 
 ## TODO / known issues (resume here)
 

@@ -42,6 +42,11 @@ class CoreRepo {
         if (json.isBlank()) null else parseTrack(org.json.JSONObject(json))
     }
 
+    suspend fun fetchCharts(): Pair<List<Track>, List<Card>> = io {
+        val json = core.fetchCharts()
+        parseTracks(json) to parseCards(json)
+    }
+
     suspend fun fetchMoods(): List<MoodGroup> =
         io { parseMoods(core.fetchMoods()) }
 

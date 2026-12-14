@@ -198,6 +198,15 @@ impl Client {
         Ok(parse_moods(&v))
     }
 
+    /// Charts page (desktop `ytm::charts`): chart playlists + songs.
+    pub async fn charts(&self) -> Result<(Vec<Track>, Vec<Card>)> {
+        let v = self.call("browse", json!({
+            "browseId": "FEmusic_charts",
+            "params": "sgYPRkVtdXNpY19leHBsb3Jl",
+        })).await?;
+        Ok((collect_tracks(&v), collect_cards(&v)))
+    }
+
     /// One mood/genre category page → its playlist cards.
     pub async fn mood_cards(&self, params: &str) -> Result<Vec<Card>> {
         let v = self.call("browse", json!({ "browseId": "FEmusic_moods_and_genres_category", "params": params })).await?;

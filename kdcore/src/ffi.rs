@@ -145,6 +145,13 @@ impl Core {
         }
     }
 
+    pub fn fetch_charts(&self) -> FResult<String> {
+        match self.rt.block_on(self.client.charts()) {
+            Ok((tracks, cards)) => Ok(json!({"tracks": tracks_json(&tracks), "cards": cards_json(&cards)}).to_string()),
+            Err(e) => err(e),
+        }
+    }
+
     pub fn fetch_moods(&self) -> FResult<String> {
         match self.rt.block_on(self.client.moods()) {
             Ok(groups) => Ok(json!({"groups": groups.iter().map(|(title, items)| json!({

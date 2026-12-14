@@ -100,6 +100,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -376,6 +377,7 @@ private fun TrackRow(
     onClick: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     Row(
         Modifier
             .fillMaxWidth()
@@ -425,6 +427,15 @@ private fun TrackRow(
                     DropdownMenuItem(text = { Text("Start radio") }, onClick = { menuOpen = false; actions.radio(track) })
                     DropdownMenuItem(text = { Text("🎧 Add to Jam") }, onClick = { menuOpen = false; actions.jamAdd(track) })
                     DropdownMenuItem(text = { Text("🎧 Jam next") }, onClick = { menuOpen = false; actions.jamNext(track) })
+                    DropdownMenuItem(text = { Text("Share") }, onClick = {
+                        menuOpen = false
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, track.title)
+                            putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${track.id}")
+                        }
+                        context.startActivity(Intent.createChooser(send, "Share"))
+                    })
                 }
             }
         }
@@ -471,6 +482,8 @@ private fun ErrorBox(error: String, onRetry: () -> Unit) {
 private fun HomeScreen(repo: CoreRepo, actions: Actions) {
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var cards by remember { mutableStateOf<List<Card>>(emptyList()) }
+    var chartsTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var chartsCards by remember { mutableStateOf<List<Card>>(emptyList()) }
     var moods by remember { mutableStateOf<List<MoodGroup>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -497,6 +510,7 @@ private fun HomeScreen(repo: CoreRepo, actions: Actions) {
             tracks = t
             cards = c
             runCatching { moods = repo.fetchMoods() }
+            runCatching { val (ct, cc) = repo.fetchCharts(); chartsTracks = ct; chartsCards = cc }
         } catch (e: Exception) {
             error = e.message ?: "Could not load home"
         } finally {
@@ -539,6 +553,38 @@ private fun HomeScreen(repo: CoreRepo, actions: Actions) {
                             }
                         }
                     }
+                }
+            }
+            if (chartsCards.isNotEmpty() || chartsTracks.isNotEmpty()) {
+                item { SectionTitle("Charts") }
+                if (chartsCards.isNotEmpty()) {
+                    item {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(chartsCards) { card ->
+                                Column(
+                                    Modifier
+                                        .width(168.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(KdColors.Card)
+                                        .clickable { actions.openCard(card) }
+                                        .padding(10.dp),
+                                ) {
+                                    Artwork(card.thumb, Modifier.fillMaxWidth().aspectRatio(1f), corner = 14)
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(card.title, color = KdColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (card.subtitle.isNotEmpty()) {
+                                        Text(card.subtitle, color = KdColors.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(chartsTracks.take(5), key = { i, t -> "ch-$i-${t.id}" }) { idx, track ->
+                    TrackRow(track, actions) { actions.playFromList(chartsTracks, idx) }
                 }
             }
             for (group in moods.take(4)) {
@@ -709,6 +755,7 @@ private fun SearchScreen(repo: CoreRepo, actions: Actions, holder: SearchHolder)
 @Composable
 private fun DetailScreen(browseId: String, title: String, repo: CoreRepo, actions: Actions, onBack: () -> Unit) {
     var tracks by remember(browseId) { mutableStateOf<List<Track>>(emptyList()) }
+    var related by remember(browseId) { mutableStateOf<List<Track>>(emptyList()) }
     var loading by remember(browseId) { mutableStateOf(true) }
     var error by remember(browseId) { mutableStateOf<String?>(null) }
     var attempt by remember(browseId) { mutableIntStateOf(0) }
@@ -718,6 +765,13 @@ private fun DetailScreen(browseId: String, title: String, repo: CoreRepo, action
         error = null
         try {
             tracks = repo.fetchPage(browseId)
+            runCatching {
+                val seed = tracks.firstOrNull()
+                if (seed != null) {
+                    val ids = tracks.map { it.id }.toSet()
+                    related = repo.fetchRadio(seed.id).filter { it.id !in ids }.take(10)
+                }
+            }
         } catch (e: Exception) {
             error = e.message ?: "Could not open this page"
         } finally {
@@ -765,6 +819,12 @@ private fun DetailScreen(browseId: String, title: String, repo: CoreRepo, action
                 }
                 itemsIndexed(tracks, key = { i, t -> "$i-${t.id}" }) { idx, track ->
                     TrackRow(track, actions) { actions.playFromList(tracks, idx) }
+                }
+                if (related.isNotEmpty()) {
+                    item { SectionTitle("Related") }
+                    itemsIndexed(related, key = { i, t -> "rel-$i-${t.id}" }) { idx, track ->
+                        TrackRow(track, actions) { actions.playFromList(related, idx) }
+                    }
                 }
             }
         }
@@ -1359,6 +1419,12 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
                     selected = showLyrics,
                     onClick = { showLyrics = !showLyrics },
                     label = { Text("Lyrics") },
+                    colors = FilterChipDefaults.filterChipColors(containerColor = KdColors.Card, selectedContainerColor = KdColors.Blue, labelColor = KdColors.Text, selectedLabelColor = Color.White),
+                )
+                FilterChip(
+                    selected = engine.loopB != null,
+                    onClick = { actions.showMsg(engine.cycleABLoop()) },
+                    label = { Text(if (engine.loopB != null) "A–B on" else "A–B") },
                     colors = FilterChipDefaults.filterChipColors(containerColor = KdColors.Card, selectedContainerColor = KdColors.Blue, labelColor = KdColors.Text, selectedLabelColor = Color.White),
                 )
             }
