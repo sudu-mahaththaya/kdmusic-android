@@ -29,6 +29,8 @@ jobs:
     name: Build APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write # softprops/action-gh-release creates/updates the release on tags
     steps:
       - uses: actions/checkout@v4
 
