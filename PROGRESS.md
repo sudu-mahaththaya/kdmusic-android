@@ -105,6 +105,13 @@ Design system: `DESIGN.md` (tokens live in `Theme.kt` `KdColors` — update both
       fallback) and `adb-smoke.sh` (install → launch → no FATAL →
       Home → tap-play → screenshots in `dist/smoke-*.png`; SMOKE_OK)
 
+- [x] Website live (2026-12-15): SEO-friendly GitHub Pages site in `docs/`
+      at https://sudu-mahaththaya.github.io/kdmusic-android/ — semantic
+      HTML, OG/Twitter cards, SoftwareApplication + FAQ JSON-LD,
+      sitemap/robots, optimized screenshots, Trigon styling; repo
+      description/topics/homepage set for discoverability. Search-engine
+      indexing still needs a Google Search Console submission (user-owned)
+
 ## TODO / known issues (resume here)
 
 - [x] Ship v0.6.2 (2026-12-14): pushed main, set the `KD_DEBUG_KEYSTORE`
