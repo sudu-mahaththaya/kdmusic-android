@@ -24,19 +24,42 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 
-/** Tiny artwork cache: decode once per URL, keep the last ~80 bitmaps. */
+/** Artwork cache: decode once per URL, downsampled, ~48 MB byte-capped LRU
+ *  (access-ordered, so scrolling back to recent art stays cached). */
 object ArtworkCache {
-    private val cache = object : LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>) = size > 80
-    }
+    private const val MAX_BYTES = 48L * 1024 * 1024
+    private val cache = LinkedHashMap<String, Bitmap>(64, 0.75f, true)
+    private var bytes = 0L
 
     fun get(url: String): Bitmap? = synchronized(cache) { cache[url] }
-    fun put(url: String, bmp: Bitmap) { synchronized(cache) { cache[url] = bmp } }
+
+    fun put(url: String, bmp: Bitmap) {
+        synchronized(cache) {
+            val old = cache.put(url, bmp)
+            bytes += bmp.byteCount - (old?.byteCount ?: 0)
+            val it = cache.entries.iterator()
+            while (bytes > MAX_BYTES && it.hasNext()) {
+                bytes -= it.next().value.byteCount
+                it.remove()
+            }
+        }
+    }
 }
 
-private val inFlight = ConcurrentHashMap.newKeySet<String>()
+/** Longest edge a decoded thumb is kept at — plenty for cards/player,
+ *  a fraction of the full download's memory (was: decode at native size). */
+private const val MAX_DIM = 640
+
+private fun decodeSampled(data: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_DIM) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+}
 
 private suspend fun loadBitmap(url: String): Bitmap? {
     ArtworkCache.get(url)?.let { return it }
@@ -50,7 +73,7 @@ private suspend fun loadBitmap(url: String): Bitmap? {
                 setRequestProperty("User-Agent", "KD Music")
             }
             conn.inputStream.use { input ->
-                BitmapFactory.decodeStream(input)?.also { ArtworkCache.put(url, it) }
+                decodeSampled(input.readBytes())?.also { ArtworkCache.put(url, it) }
             }
         } catch (e: Exception) {
             null

@@ -67,8 +67,12 @@ echo "== gradle: assembleRelease"
 printf "sdk.dir=%s\n" "$ANDROID_HOME" > android-app/local.properties
 "$GRADLE" -p android-app assembleRelease --console=plain
 
-cp android-app/app/build/outputs/apk/release/app-release.apk dist/kdmusic-android.apk
-cp android-app/app/build/outputs/apk/release/app-release.apk dist/ytmusic-android.apk
-echo "== done: dist/kdmusic-android.apk"
-sha256sum dist/kdmusic-android.apk
-echo "install: adb install -r dist/kdmusic-android.apk"
+for abi in arm64-v8a armeabi-v7a x86_64; do
+    cp "android-app/app/build/outputs/apk/release/app-$abi-release.apk" "dist/kdmusic-android-$abi.apk"
+done
+# Historic names point at the arm64 build (by far the common phone ABI).
+cp dist/kdmusic-android-arm64-v8a.apk dist/kdmusic-android.apk
+cp dist/kdmusic-android-arm64-v8a.apk dist/ytmusic-android.apk
+echo "== done: dist/kdmusic-android-*.apk (per-ABI; kdmusic-android.apk = arm64)"
+sha256sum dist/kdmusic-android-*.apk
+echo "install: adb install -r dist/kdmusic-android-arm64-v8a.apk"

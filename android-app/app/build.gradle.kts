@@ -12,10 +12,10 @@ android {
         applicationId = "com.kdmusic.ytmusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.6.0"
+        versionCode = 10
+        versionName = "0.6.1"
         // libkdcore.so is built by cargo (see ../build-apk.sh) into jniLibs.
-        ndk { abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a", "x86_64")) }
+        // ABI selection lives in `splits` below (per-ABI APKs).
         packaging {
             jniLibs { useLegacyPackaging = true }
         }
@@ -37,6 +37,17 @@ android {
             signingConfig = signingConfigs.getByName("kddebug")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    // Per-ABI release APKs: phones download only their own libkdcore.so
+    // (~4 MB saved vs the universal bundle). build-apk.sh copies the
+    // arm64 build to the historic dist/kdmusic-android.apk name.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
         }
     }
     compileOptions {

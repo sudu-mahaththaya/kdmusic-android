@@ -5,18 +5,20 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-/** KD Music brand palette (sudu-mahaththaya.github.io/kdmusic/site):
- *  deep navy background, card navy, royal blue primary, pink accent. */
+/** KD Music palette — desktop vibe (kdmusic `src/theme.rs` defaults:
+ *  plum-charcoal glass surfaces, muted text) + KD brand accents
+ *  (royal blue primary, pink for Queen/active states, sky for sync). */
 object KdColors {
-    val Bg = Color(0xFF0B1220)
-    val Card = Color(0xFF121C33)
-    val CardLight = Color(0xFF1E2B4D)
+    val Bg = Color(0xFF0C0A0E)
+    val Card = Color(0xFF1C1820)
+    val CardLight = Color(0xFF26222A)
     val Blue = Color(0xFF2563EB)
     val Sky = Color(0xFF38BDF8)
     val Pink = Color(0xFFFF5C8A)
-    val Text = Color(0xFFEEF2FF)
-    val Dim = Color(0xFFA8B3CF)
-    val Divider = Color(0xFF24345C)
+    val Text = Color(0xFFF2F0F5)
+    val Dim = Color(0xFFB2ACBA)
+    val Faint = Color(0xFF827C8C)
+    val Divider = Color(0xFF342E3D)
 }
 
 private val KdScheme = darkColorScheme(

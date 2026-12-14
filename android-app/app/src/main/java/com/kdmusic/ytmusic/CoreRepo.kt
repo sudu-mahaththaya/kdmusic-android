@@ -36,6 +36,12 @@ class CoreRepo {
     suspend fun fetchRadio(videoId: String): List<Track> =
         io { parseTracks(core.fetchRadio(videoId)) }
 
+    /** One song by video id (deep links), or null when it doesn't resolve. */
+    suspend fun fetchTrack(videoId: String): Track? = io {
+        val json = core.fetchTrack(videoId)
+        if (json.isBlank()) null else parseTrack(org.json.JSONObject(json))
+    }
+
     suspend fun fetchMoods(): List<MoodGroup> =
         io { parseMoods(core.fetchMoods()) }
 

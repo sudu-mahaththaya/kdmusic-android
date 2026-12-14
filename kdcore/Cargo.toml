@@ -1,6 +1,6 @@
 [package]
 name = "kdcore"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "KD Music Android Rust core (InnerTube, streaming resolve, Jam) exposed via UniFFI to Jetpack Compose UI"

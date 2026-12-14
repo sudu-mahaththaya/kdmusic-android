@@ -28,15 +28,30 @@ Build: `./build-apk.sh` → `dist/kdmusic-android.apk`. Old egui builder: `build
       - Replaced `Slider` with custom `PlayerSeekBar` Canvas (fixed left-edge overshoot, added drag & tap seek)
       - Fixed play/pause button cosmetics (crisp custom pause bars matching play button scale)
       - Fixed Lyrics panel opening (auto-scroll to item on open, distinct loading/empty states, track change cache reset)
+- [x] On-device verified (2026-12-14 audit): seekbar drag lands where dropped
+      (3:35/6:07, no left-edge overshoot), play/pause crisp, shuffle + repeat
+      turn pink/active, queue auto-advances across screen-off
+- [x] Phase 1 desktop-vibe parity (built + installed + verified on device):
+      - `Theme.kt`: plum-charcoal desktop tokens (`#0C0A0E/#1C1820/#26222A`,
+        text `#F2F0F5`, dim `#B2ACBA`, new faint `#827C8C`) + KD blue/pink/sky
+      - Lyrics: active line white bold 19sp, timed lines dim, untimed faint —
+        verified live (Mariah Carey: active line bright white/bold, rest dim)
+      - Player: cover-glow vertical gradient behind the list
+      - Verified by tap: speed chip cycles (1.0×→1.25×+toast), sleep dialog
+        opens (Off/15/30/45/60), queue remove (×) works (20→19 songs)
+- [x] Perf + fast wins (built + verified on device):
+      - Artwork: downsampled decode (≤640px) + 48MB byte-capped LRU cache
+      - Per-ABI APKs (arm64 13MB vs 16MB universal; see `build-apk.sh`)
+      - Artist IDs end-to-end: Player artist-name tap opens artist page
+        (verified: Rick Astley, 25 songs)
+      - Deep links: `music.youtube.com/watch|playlist|channel|browse` +
+        `youtu.be` VIEW intents; watch resolves via core `song_by_id`
+        (verified: watch link → playing, incl. while app already open)
 
 ## TODO / known issues (resume here)
 
-- [ ] On-device re-test with new build:
-      - Verify seekbar drag & tap seek without left-edge overshoot
-      - Verify play/pause pause bars sizing & visibility during playback
-      - Verify lyrics panel opens smoothly on Lyrics chip tap
-- [ ] Verify by tap: shuffle, repeat cycle, speed chip, sleep-timer chip,
-      queue row tap / remove (×), artist-row tap → artist page, genre chips
+- [ ] Verify by tap: genre chips, seekbar tap-to-seek (drag verified),
+      Jam guest join/chat/Queen from phone
 - [ ] Jam on phone as guest: join a PC-hosted room, guest add/track controls,
       send chat from phone, Queen/King crown toggles
 - [ ] Parity extras if time: Related shelf, Charts; sign-in/library needs user

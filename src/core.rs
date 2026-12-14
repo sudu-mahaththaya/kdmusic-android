@@ -28,6 +28,9 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub artists: Vec<String>,
+    /// Parallel to `artists`: the artist's browse id (UC…), or "" when the
+    /// row didn't link the credit. Lets the UI open the artist page.
+    pub artist_ids: Vec<String>,
     pub duration: Option<u32>,
     pub thumb: Option<String>,
 }
@@ -134,7 +137,14 @@ impl Client {
         // their own — fill both from the page header.
         if tracks.iter().all(|t| t.artists.is_empty())
             && let Some(artist) = header_artist(&v) {
-                for t in &mut tracks { if t.artists.is_empty() { t.artists = vec![artist.clone()]; } }
+                // An artist page's own browse id is the header artist's id.
+                let artist_id = if browse_id.starts_with("UC") { browse_id.to_owned() } else { String::new() };
+                for t in &mut tracks {
+                    if t.artists.is_empty() {
+                        t.artists = vec![artist.clone()];
+                        t.artist_ids = vec![artist_id.clone()];
+                    }
+                }
             }
         if tracks.iter().all(|t| t.thumb.is_none())
             && let Some(cover) = header_thumb(&v) {
@@ -169,6 +179,17 @@ impl Client {
     pub async fn radio_tracks(&self, video_id: &str) -> Result<Vec<Track>> {
         let v = self.call("next", json!({ "playlistId": format!("RDAMVM{video_id}") })).await?;
         Ok(collect_tracks(&v))
+    }
+
+    /// One song by video id alone (deep links; upstream `ytm::song`):
+    /// the watch-next panel for the id, matched back to itself.
+    pub async fn song_by_id(&self, video_id: &str) -> Result<Option<Track>> {
+        let v = self.call("next", json!({
+            "videoId": video_id,
+            "isAudioOnly": true,
+            "enablePersistentPlaylistPanel": true,
+        })).await?;
+        Ok(collect_tracks(&v).into_iter().find(|t| t.id == video_id))
     }
 
     /// Explore: mood/genre groups (upstream `ytm::moods`/`parse_moods`).
@@ -294,6 +315,7 @@ fn dl_read_index() -> Vec<Track> {
             id,
             title: m["title"].as_str().unwrap_or_default().to_owned(),
             artists: arr(&m["artists"]).iter().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
+            artist_ids: arr(&m["artist_ids"]).iter().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
             duration: m["duration"].as_u64().map(|d| d as u32),
             thumb: m["thumb"].as_str().map(str::to_owned),
         })
@@ -302,7 +324,7 @@ fn dl_read_index() -> Vec<Track> {
 
 fn dl_write_index(tracks: &[Track]) {
     let v: Vec<Value> = tracks.iter().map(|t| json!({
-        "id": t.id, "title": t.title, "artists": t.artists,
+        "id": t.id, "title": t.title, "artists": t.artists, "artist_ids": t.artist_ids,
         "duration": t.duration, "thumb": t.thumb,
     })).collect();
     let _ = std::fs::create_dir_all(downloads_dir());
@@ -459,7 +481,8 @@ fn list_item(r: &Value) -> Option<Track> {
         .or_else(|| runs(col(0)?).iter().find_map(|run| run["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str()))
         .or_else(|| r["onTap"]["watchEndpoint"]["videoId"].as_str())?
         .to_owned();
-    let mut artists = Vec::new();
+    let mut artists: Vec<String> = Vec::new();
+    let mut artist_ids: Vec<String> = Vec::new();
     let mut duration = None;
     if let Some(c1) = col(1) {
         let mut in_artists = true;
@@ -471,14 +494,11 @@ fn list_item(r: &Value) -> Option<Track> {
             }
             if duration.is_none()
                 && let Some(d) = parse_duration(name) { duration = Some(d); }
-            let linked_artist = !run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().is_none();
-            let typed = run["navigationEndpoint"]["browseEndpoint"]["params"].is_object();
-            let _ = typed;
             if in_artists && !name.is_empty() && duration.is_none()
                 && !matches!(name, "Song" | "Video" | "Episode")
             {
-                let _ = linked_artist;
                 artists.push(name.to_owned());
+                artist_ids.push(run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().unwrap_or_default().to_owned());
             }
         }
     }
@@ -486,8 +506,10 @@ fn list_item(r: &Value) -> Option<Track> {
         duration = r["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]["runs"][0]["text"]
             .as_str().and_then(parse_duration);
     }
-    let artists: Vec<String> = artists.into_iter().filter(|a| a.trim() != "&" && a.trim() != ",").collect();
-    Some(Track { id, title, artists, duration, thumb: biggest_thumb(r) })
+    let pairs: Vec<(String, String)> = artists.into_iter().zip(artist_ids)
+        .filter(|(a, _)| a.trim() != "&" && a.trim() != ",").collect();
+    let (artists, artist_ids): (Vec<String>, Vec<String>) = pairs.into_iter().unzip();
+    Some(Track { id, title, artists, artist_ids, duration, thumb: biggest_thumb(r) })
 }
 
 /// First page header (`musicResponsiveHeaderRenderer` on album/
@@ -553,11 +575,13 @@ fn panel_item(r: &Value) -> Option<Track> {
     let title = text(&r["title"])?;
     let byline_runs = runs(&r["longBylineText"]);
     let mut artists: Vec<String> = Vec::new();
+    let mut artist_ids: Vec<String> = Vec::new();
     for run in &byline_runs {
-        if run["navigationEndpoint"]["browseEndpoint"]["browseId"].is_string()
+        if let Some(bid) = run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()
             && let Some(name) = run["text"].as_str() {
                 for part in name.split([',', '&']).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                     artists.push(part.to_owned());
+                    artist_ids.push(bid.to_owned());
                 }
             }
     }
@@ -570,6 +594,7 @@ fn panel_item(r: &Value) -> Option<Track> {
                     .filter(|s| !s.is_empty() && !is_stat_part(s)
                         && !(s.len() == 4 && s.chars().all(|c| c.is_ascii_digit())))
                     .collect();
+                artist_ids = vec![String::new(); artists.len()];
             }
     }
     for part in joined.join("").split(" • ") {
@@ -578,7 +603,7 @@ fn panel_item(r: &Value) -> Option<Track> {
     if duration.is_none() {
         duration = r["lengthText"]["simpleText"].as_str().and_then(parse_duration);
     }
-    Some(Track { id, title, artists, duration, thumb: biggest_thumb(r) })
+    Some(Track { id, title, artists, artist_ids, duration, thumb: biggest_thumb(r) })
 }
 
 /// A home/explore card that opens a page (`browseEndpoint`).
@@ -615,10 +640,12 @@ pub fn collect_cards(v: &Value) -> Vec<Card> {
 fn two_row_song(r: &Value) -> Option<Track> {
     let id = r["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str()
         .or_else(|| r["onTap"]["watchEndpoint"]["videoId"].as_str())?;
+    let sub = runs(&r["subtitle"]);
     Some(Track {
         id: id.to_owned(),
         title: text(&r["title"])?,
-        artists: runs(&r["subtitle"]).iter().filter_map(|x| x["text"].as_str()).map(str::to_owned).collect(),
+        artist_ids: sub.iter().map(|x| x["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().unwrap_or_default().to_owned()).collect(),
+        artists: sub.iter().filter_map(|x| x["text"].as_str()).map(str::to_owned).collect(),
         duration: None,
         thumb: biggest_thumb(r),
     })
@@ -793,6 +820,7 @@ mod tests {
         assert_eq!(t.id, "dQw4w9WgXcQ");
         assert_eq!(t.title, "Never Gonna Give You Up");
         assert_eq!(t.artists, vec!["Rick Astley".to_owned()]);
+        assert_eq!(t.artist_ids, vec!["UC1".to_owned()]);
         assert_eq!(t.duration, Some(213));
         assert_eq!(t.thumb.as_deref(), Some("https://i/t.jpg"));
     }

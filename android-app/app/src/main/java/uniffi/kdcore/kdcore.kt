@@ -766,6 +766,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -806,6 +808,8 @@ internal interface UniffiLib : Library {
     fun uniffi_kdcore_fn_method_core_fetch_page(`ptr`: Pointer,`browseId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_kdcore_fn_method_core_fetch_radio(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_kdcore_fn_method_core_fetch_track(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_kdcore_fn_method_core_list_downloads(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -971,6 +975,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_kdcore_checksum_method_core_fetch_radio(
     ): Short
+    fun uniffi_kdcore_checksum_method_core_fetch_track(
+    ): Short
     fun uniffi_kdcore_checksum_method_core_list_downloads(
     ): Short
     fun uniffi_kdcore_checksum_method_core_new_jam_code(
@@ -1044,6 +1050,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_kdcore_checksum_method_core_fetch_radio() != 11058.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_kdcore_checksum_method_core_fetch_track() != 25644.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_kdcore_checksum_method_core_list_downloads() != 27592.toShort()) {
@@ -1459,6 +1468,11 @@ public interface CoreInterface {
     
     fun `fetchRadio`(`videoId`: kotlin.String): kotlin.String
     
+    /**
+     * One song by video id (deep links). Empty string when not found.
+     */
+    fun `fetchTrack`(`videoId`: kotlin.String): kotlin.String
+    
     fun `listDownloads`(): kotlin.String
     
     fun `newJamCode`(): kotlin.String
@@ -1672,6 +1686,22 @@ open class Core: Disposable, AutoCloseable, CoreInterface {
     callWithPointer {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_kdcore_fn_method_core_fetch_radio(
+        it, FfiConverterString.lower(`videoId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * One song by video id (deep links). Empty string when not found.
+     */
+    @Throws(FfiException::class)override fun `fetchTrack`(`videoId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_kdcore_fn_method_core_fetch_track(
         it, FfiConverterString.lower(`videoId`),_status)
 }
     }

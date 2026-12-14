@@ -36,6 +36,7 @@ pub fn track_json(t: &Track) -> Value {
         "id": t.id,
         "title": t.title,
         "artists": t.artists,
+        "artist_ids": t.artist_ids,
         "duration": t.duration,
         "thumb": t.thumb,
     })
@@ -46,6 +47,7 @@ pub fn parse_track(v: &Value) -> Track {
         id: v["id"].as_str().unwrap_or_default().into(),
         title: v["title"].as_str().unwrap_or_default().into(),
         artists: v["artists"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+        artist_ids: v["artist_ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
         duration: v["duration"].as_u64().map(|d| d as u32),
         thumb: v["thumb"].as_str().map(str::to_owned),
     }
@@ -134,6 +136,15 @@ impl Core {
         }
     }
 
+    /// One song by video id (deep links). Empty string when not found.
+    pub fn fetch_track(&self, video_id: String) -> FResult<String> {
+        match self.rt.block_on(self.client.song_by_id(&video_id)) {
+            Ok(Some(t)) => Ok(track_json(&t).to_string()),
+            Ok(None) => Ok(String::new()),
+            Err(e) => err(e),
+        }
+    }
+
     pub fn fetch_moods(&self) -> FResult<String> {
         match self.rt.block_on(self.client.moods()) {
             Ok(groups) => Ok(json!({"groups": groups.iter().map(|(title, items)| json!({
@@ -165,6 +176,7 @@ impl Core {
             id: video_id,
             title,
             artists: if artist.is_empty() { vec![] } else { vec![artist] },
+            artist_ids: vec![],
             duration: if duration_secs < 0 { None } else { Some(duration_secs as u32) },
             thumb: None,
         };

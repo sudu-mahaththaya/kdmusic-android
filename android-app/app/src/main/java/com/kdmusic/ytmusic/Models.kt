@@ -10,6 +10,8 @@ data class Track(
     val artists: List<String>,
     val durationSecs: Int?,
     val thumb: String?,
+    /** Parallel to [artists]: browse id per credit, "" when unlinked. */
+    val artistIds: List<String> = emptyList(),
 ) {
     fun artistLine(): String = if (artists.isEmpty()) "Unknown artist" else artists.joinToString(" & ")
 
@@ -23,6 +25,7 @@ data class Track(
         o.put("id", id)
         o.put("title", title)
         o.put("artists", JSONArray(artists))
+        o.put("artist_ids", JSONArray(artistIds))
         if (durationSecs != null) o.put("duration", durationSecs) else o.put("duration", JSONObject.NULL)
         if (thumb != null) o.put("thumb", thumb) else o.put("thumb", JSONObject.NULL)
         return o.toString()
@@ -45,12 +48,16 @@ fun parseTrack(o: JSONObject): Track {
     val artists = mutableListOf<String>()
     val arr = o.optJSONArray("artists")
     if (arr != null) for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotEmpty() }?.let { artists.add(it) }
+    // Parallel ids, padded/truncated to the (filtered) artist list.
+    val idArr = o.optJSONArray("artist_ids")
+    val artistIds = (0 until artists.size).map { i -> idArr?.optString(i) ?: "" }
     return Track(
         id = o.optString("id"),
         title = o.optString("title"),
         artists = artists,
         durationSecs = if (o.isNull("duration")) null else o.optInt("duration").takeIf { it > 0 },
         thumb = if (o.isNull("thumb")) null else o.optString("thumb").takeIf { it.isNotEmpty() },
+        artistIds = artistIds,
     )
 }
 

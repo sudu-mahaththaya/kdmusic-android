@@ -1,6 +1,8 @@
 package com.kdmusic.ytmusic
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -93,6 +95,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -112,19 +115,29 @@ import kotlinx.coroutines.launch
 import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
+    // Pending deep link (cold start intent or onNewIntent); consumed by KdApp.
+    private var linkUri by mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         }
+        linkUri = intent?.data
         val repo = CoreRepo()
         val engine = PlayerEngine(applicationContext, repo)
         PlaybackService.sharedEngine = engine
         setContent {
             KdMusicTheme {
-                KdApp(repo, engine)
+                KdApp(repo, engine, linkUri) { linkUri = null }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        linkUri = intent.data
     }
 }
 
@@ -152,7 +165,7 @@ private class Actions(
 )
 
 @Composable
-private fun KdApp(repo: CoreRepo, engine: PlayerEngine) {
+private fun KdApp(repo: CoreRepo, engine: PlayerEngine, linkUri: Uri?, onLinkHandled: () -> Unit) {
     val scope = rememberCoroutineScope()
     val jam = remember { JamController(engine, repo) }
     val searchHolder = remember { SearchHolder() }
@@ -232,6 +245,40 @@ private fun KdApp(repo: CoreRepo, engine: PlayerEngine) {
             showMsg = { s -> showMsg(s) },
             openPlayerTab = { tab = 4 },
         )
+    }
+
+    // Deep links (music.youtube.com / youtu.be): resolve once, then consume.
+    LaunchedEffect(linkUri) {
+        val uri = linkUri ?: return@LaunchedEffect
+        try {
+            val videoId = when {
+                uri.host == "youtu.be" -> uri.pathSegments.firstOrNull()
+                uri.path == "/watch" -> uri.getQueryParameter("v")
+                else -> null
+            }
+            val channelId = if (uri.path?.startsWith("/channel/") == true) uri.pathSegments.getOrNull(1) else null
+            val browseSeg = if (uri.path?.startsWith("/browse/") == true) uri.pathSegments.getOrNull(1) else null
+            val listId = uri.getQueryParameter("list")
+            when {
+                !videoId.isNullOrEmpty() -> {
+                    val track = runCatching { repo.fetchTrack(videoId) }.getOrNull()
+                    if (track != null) {
+                        actions.playFromList(listOf(track), 0)
+                        browse = null
+                        tab = 4
+                    } else actions.showMsg("Couldn't open that link")
+                }
+                !channelId.isNullOrEmpty() -> { browse = channelId to "Artist"; tab = 0 }
+                !browseSeg.isNullOrEmpty() -> { browse = browseSeg to "KD Music"; tab = 0 }
+                !listId.isNullOrEmpty() -> {
+                    val bid = if (listId.startsWith("VL")) listId else "VL$listId"
+                    browse = bid to "Playlist"; tab = 0
+                }
+                else -> actions.showMsg("Couldn't open that link")
+            }
+        } finally {
+            onLinkHandled()
+        }
     }
 
     Box(Modifier.fillMaxSize().background(KdColors.Bg)) {
@@ -1206,7 +1253,13 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                colors = listOf(KdColors.CardLight.copy(alpha = 0.45f), Color.Transparent),
+                startY = 0f,
+                endY = 1000f,
+            )
+        ),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1214,7 +1267,16 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
             Artwork(track.thumb, Modifier.fillMaxWidth().aspectRatio(1.15f), corner = 28)
             Spacer(Modifier.height(18.dp))
             Text(track.title, color = KdColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(track.artistLine(), color = KdColors.Dim, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            val linkedArtist = track.artists.indices.firstOrNull { track.artistIds.getOrNull(it)?.isNotEmpty() == true }
+            Text(
+                track.artistLine(), color = KdColors.Dim, fontSize = 16.sp, textAlign = TextAlign.Center,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp).then(
+                    if (linkedArtist != null) Modifier.clickable {
+                        actions.openCard(Card(track.artists[linkedArtist], "", track.artistIds[linkedArtist], null))
+                    } else Modifier
+                ),
+            )
             if (jam.isGuest) {
                 Text("🎧 Following the Jam host", color = KdColors.Pink, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
             }
@@ -1321,10 +1383,14 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
                     val isActive = i == activeLyric
                     Text(
                         line.text.ifEmpty { "♪" },
-                        color = if (isActive) KdColors.Sky else KdColors.Dim,
-                        fontSize = if (isActive) 17.sp else 15.sp,
+                        color = when {
+                            isActive -> KdColors.Text
+                            line.t != null -> KdColors.Dim
+                            else -> KdColors.Faint
+                        },
+                        fontSize = if (isActive) 19.sp else 16.sp,
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     )
                 }
             }

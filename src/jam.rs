@@ -211,7 +211,10 @@ impl WireTrack {
         Self {
             id: t.id.clone(),
             title: t.title.clone(),
-            artists: t.artists.iter().map(|a| WireLink { name: a.clone(), id: None }).collect(),
+            artists: t.artists.iter().enumerate().map(|(i, a)| WireLink {
+                name: a.clone(),
+                id: t.artist_ids.get(i).filter(|s| !s.is_empty()).cloned(),
+            }).collect(),
             duration: t.duration,
             thumbs: t.thumb.as_ref().map(|u| WireThumb { url: u.clone(), width: 226, height: 226 }).into_iter().collect(),
             ..Default::default()
@@ -231,10 +234,16 @@ impl WireTrack {
             .filter(|th| youtube_image(&th.url))
             .max_by_key(|th| th.width)
             .map(|th| th.url.clone());
+        let pairs: Vec<(String, String)> = self.artists.iter()
+            .filter(|a| !a.name.is_empty())
+            .map(|a| (a.name.clone(), a.id.clone().unwrap_or_default()))
+            .collect();
+        let (artists, artist_ids): (Vec<String>, Vec<String>) = pairs.into_iter().unzip();
         Some(Track {
             id: self.id.clone(),
             title: self.title.clone(),
-            artists: self.artists.iter().map(|a| a.name.clone()).filter(|n| !n.is_empty()).collect(),
+            artists,
+            artist_ids,
             duration: self.duration,
             thumb,
         })
@@ -873,6 +882,7 @@ mod tests {
             id: "dQw4w9WgXcQ".into(),
             title: "Song".into(),
             artists: vec!["A".into(), "B".into()],
+            artist_ids: vec!["UCAAAAAAAAAAAAAAAAAAAAAA".into(), String::new()],
             duration: Some(200),
             thumb: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".into()),
         };
