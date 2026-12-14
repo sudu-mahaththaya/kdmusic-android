@@ -6,8 +6,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,7 +74,6 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -85,13 +87,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -1052,25 +1060,126 @@ private fun MiniPlayer(engine: PlayerEngine, actions: Actions, onOpen: () -> Uni
 }
 
 @Composable
+private fun PlayerSeekBar(
+    positionMs: Long,
+    durationMs: Long,
+    onDrag: (Long?) -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    val dur = max(1L, durationMs)
+    val fraction = (positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    val currentDur by rememberUpdatedState(dur)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    var draggingMs by remember { mutableStateOf<Long?>(null) }
+
+    fun xToMs(x: Float, widthPx: Int, thumbR: Float): Long {
+        val usable = (widthPx - 2f * thumbR).coerceAtLeast(1f)
+        val f = ((x - thumbR) / usable).coerceIn(0f, 1f)
+        return (f * currentDur).toLong()
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .semantics {
+                contentDescription = "Seek"
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+            }
+            .pointerInput(Unit) {
+                val thumbR = 7.dp.toPx()
+                detectTapGestures { offset ->
+                    val ms = xToMs(offset.x, size.width, thumbR)
+                    currentOnDrag(null)
+                    currentOnSeek(ms)
+                }
+            }
+            .pointerInput(Unit) {
+                val thumbR = 7.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val ms = xToMs(offset.x, size.width, thumbR)
+                        draggingMs = ms
+                        currentOnDrag(ms)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val ms = xToMs(change.position.x, size.width, thumbR)
+                        draggingMs = ms
+                        currentOnDrag(ms)
+                    },
+                    onDragEnd = {
+                        draggingMs?.let { currentOnSeek(it) }
+                        draggingMs = null
+                        currentOnDrag(null)
+                    },
+                    onDragCancel = {
+                        draggingMs = null
+                        currentOnDrag(null)
+                    },
+                )
+            },
+    ) {
+        val thumbR = 7.dp.toPx()
+        val trackStroke = 4.dp.toPx()
+        val cy = size.height / 2f
+        val startX = thumbR
+        val endX = (size.width - thumbR).coerceAtLeast(startX)
+        val thumbX = startX + fraction * (endX - startX)
+        drawLine(
+            color = KdColors.CardLight,
+            start = Offset(startX, cy),
+            end = Offset(endX, cy),
+            strokeWidth = trackStroke,
+            cap = StrokeCap.Round,
+        )
+        if (thumbX > startX) {
+            drawLine(
+                color = KdColors.Sky,
+                start = Offset(startX, cy),
+                end = Offset(thumbX, cy),
+                strokeWidth = trackStroke,
+                cap = StrokeCap.Round,
+            )
+        }
+        drawCircle(
+            color = Color.White,
+            radius = thumbR,
+            center = Offset(thumbX, cy),
+        )
+    }
+}
+
+@Composable
 private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamController, actions: Actions) {
     val track = engine.currentTrack()
     var showLyrics by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var lyrics by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
-    var lyricsLoaded by remember { mutableStateOf(false) }
-    var dragPos by remember { mutableStateOf<Float?>(null) }
-    val scope = rememberCoroutineScope()
+    var lyricsLoading by remember { mutableStateOf(false) }
+    var lyricsLoadedForId by remember { mutableStateOf<String?>(null) }
+    var dragPos by remember { mutableStateOf<Long?>(null) }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(track?.id, showLyrics) {
-        val t = track
-        if (t != null && showLyrics && !lyricsLoaded) {
-            lyricsLoaded = true
-            lyrics = runCatching { repo.fetchLyrics(t) }.getOrDefault(emptyList())
+        val t = track ?: return@LaunchedEffect
+        if (lyricsLoadedForId != t.id) {
+            lyrics = emptyList()
+        }
+        if (showLyrics && lyricsLoadedForId != t.id) {
+            lyricsLoading = true
+            try {
+                val fetched = runCatching { repo.fetchLyrics(t) }.getOrDefault(emptyList())
+                lyrics = fetched
+                lyricsLoadedForId = t.id
+            } finally {
+                lyricsLoading = false
+            }
         }
     }
-    LaunchedEffect(track?.id) {
-        lyrics = emptyList()
-        lyricsLoaded = false
+    LaunchedEffect(showLyrics) {
+        if (showLyrics) listState.animateScrollToItem(1)
     }
 
     if (track == null) {
@@ -1085,7 +1194,7 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
     }
 
     val duration = max(1L, engine.durationMs)
-    val pos = dragPos?.toLong() ?: engine.positionMs
+    val pos = (dragPos ?: engine.positionMs).coerceIn(0L, duration)
     val posSec = engine.positionMs / 1000f
     var activeLyric = -1
     if (showLyrics) {
@@ -1096,7 +1205,8 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
     }
 
     LazyColumn(
-        Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1112,15 +1222,11 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
                 Text(engine.error!!, color = KdColors.Pink, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
             }
             Spacer(Modifier.height(10.dp))
-            Slider(
-                value = pos.coerceAtMost(duration).toFloat(),
-                onValueChange = { dragPos = it },
-                onValueChangeFinished = {
-                    dragPos?.let { actions.seek(it.toLong()) }
-                    dragPos = null
-                },
-                valueRange = 0f..duration.toFloat(),
-                modifier = Modifier.fillMaxWidth(),
+            PlayerSeekBar(
+                positionMs = pos,
+                durationMs = duration,
+                onDrag = { dragPos = it },
+                onSeek = { actions.seek(it) },
             )
             Row(Modifier.fillMaxWidth()) {
                 Text(fmtMs(pos), color = KdColors.Dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -1148,9 +1254,14 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
                 ) {
                     if (engine.isLoading) {
                         CircularProgressIndicator(color = Color.White, modifier = Modifier.size(34.dp))
+                    } else if (engine.isPlaying) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(width = 7.dp, height = 26.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+                            Box(Modifier.size(width = 7.dp, height = 26.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+                        }
                     } else {
                         Icon(
-                            if (engine.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            Icons.Filled.PlayArrow,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(44.dp),
@@ -1197,12 +1308,13 @@ private fun PlayerScreen(repo: CoreRepo, engine: PlayerEngine, jam: JamControlle
                 Text("Lyrics", color = KdColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
             }
-            if (lyrics.isEmpty()) {
+            if (lyricsLoading) {
                 item {
-                    Text(
-                        if (lyricsLoaded) "No lyrics found for this song." else "Loading lyrics…",
-                        color = KdColors.Dim, fontSize = 14.sp,
-                    )
+                    Text("Loading lyrics…", color = KdColors.Dim, fontSize = 14.sp)
+                }
+            } else if (lyrics.isEmpty()) {
+                item {
+                    Text("No lyrics found for this song.", color = KdColors.Dim, fontSize = 14.sp)
                 }
             } else {
                 itemsIndexed(lyrics, key = { i, _ -> i }) { i, line ->

@@ -24,16 +24,17 @@ Build: `./build-apk.sh` → `dist/kdmusic-android.apk`. Old egui builder: `build
 - [x] Jam: phone hosts a room (code shown, Live, People, chat box); a PC guest
       (same Rust Jam client) joined, chat echoed both ways, host ticks/state received
 - [x] v0.6.0 released on GitHub with APK; same signing key as earlier builds
+- [x] PlayerScreen UI bugfixes (code-complete in build):
+      - Replaced `Slider` with custom `PlayerSeekBar` Canvas (fixed left-edge overshoot, added drag & tap seek)
+      - Fixed play/pause button cosmetics (crisp custom pause bars matching play button scale)
+      - Fixed Lyrics panel opening (auto-scroll to item on open, distinct loading/empty states, track change cache reset)
 
 ## TODO / known issues (resume here)
 
-- [ ] Lyrics: tapping the Lyrics chip on the Player screen did not visibly open
-      the panel once — re-test tap coordinates/fetch; panel code is at
-      `showLyrics` in `PlayerScreen` (MainActivity.kt ~line 1057)
-- [ ] Play/pause icon cosmetics: pause glyph renders as a tiny dot in screenshots
-      while play triangle is full-size — check the Icon modifier (~line 1153)
-- [ ] Seekbar cosmetics: filled portion overshoots the left end of the track;
-      also verify drag-to-seek by finger
+- [ ] On-device re-test with new build:
+      - Verify seekbar drag & tap seek without left-edge overshoot
+      - Verify play/pause pause bars sizing & visibility during playback
+      - Verify lyrics panel opens smoothly on Lyrics chip tap
 - [ ] Verify by tap: shuffle, repeat cycle, speed chip, sleep-timer chip,
       queue row tap / remove (×), artist-row tap → artist page, genre chips
 - [ ] Jam on phone as guest: join a PC-hosted room, guest add/track controls,
