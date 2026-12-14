@@ -39,12 +39,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Android SDK + NDK
-        uses: android-actions/setup-android@v3
-      - name: Export ANDROID_HOME for build-apk.sh
+      # GitHub's ubuntu image ships the Android SDK with licenses accepted
+      # at $ANDROID_HOME — install only what build-apk.sh needs. (The
+      # android-actions/setup-android action is unusable here: it tries to
+      # install the legacy `tools` package, removed from current repos.)
+      - name: Android SDK platform + NDK
         run: |
-          echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
-          sdkmanager "platforms;android-35" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || echo "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "ndk;27.2.12479018"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
