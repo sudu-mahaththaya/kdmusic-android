@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KD Music for Android — Open-Source YouTube Music Player (Free APK)</title>
+<meta name="description" content="KD Music is a free, open-source YouTube Music player for Android with offline downloads, time-synced lyrics, background playback and Listen Together Jam rooms.">
+<meta name="keywords" content="KD Music, YouTube Music player, Android music player, open source music app, YTMusic alternative, offline downloads, Listen Together, Jam rooms, free APK">
+<meta name="author" content="sudu-mahaththaya">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#F6F7FA">
+<link rel="canonical" href="https://sudu-mahaththaya.github.io/kdmusic-android/">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="KD Music for Android">
+<meta property="og:title" content="KD Music for Android — Open-Source YouTube Music Player">
+<meta property="og:description" content="Free Android YouTube Music client with offline downloads, synced lyrics, background playback and Listen Together Jam rooms. No account needed.">
+<meta property="og:url" content="https://sudu-mahaththaya.github.io/kdmusic-android/">
+<meta property="og:image" content="https://sudu-mahaththaya.github.io/kdmusic-android/images/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="KD Music Android player showing album artwork inside a glowing triangle prism">
+<meta property="og:locale" content="en_US">
+
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="KD Music for Android — Open-Source YouTube Music Player">
+<meta name="twitter:description" content="Free Android YouTube Music client with offline downloads, synced lyrics, background playback and Listen Together Jam rooms. No account needed.">
+<meta name="twitter:image" content="https://sudu-mahaththaya.github.io/kdmusic-android/images/og.jpg">
+<meta name="twitter:image:alt" content="KD Music Android player showing album artwork inside a glowing triangle prism">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "KD Music",
+      "alternateName": "KD Music for Android",
+      "applicationCategory": "MultimediaApplication",
+      "operatingSystem": "Android 8.0+ (API 26)",
+      "softwareVersion": "0.6.2",
+      "description": "Native open-source YouTube Music player for Android with offline downloads, time-synced lyrics, background playback and Listen Together (Jam) rooms. No account needed.",
+      "url": "https://sudu-mahaththaya.github.io/kdmusic-android/",
+      "downloadUrl": "https://github.com/sudu-mahaththaya/kdmusic-android/releases/latest/download/kdmusic-android-arm64-v8a.apk",
+      "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "author": { "@type": "Person", "name": "sudu-mahaththaya", "url": "https://github.com/sudu-mahaththaya" },
+      "sameAs": [
+        "https://github.com/sudu-mahaththaya/kdmusic-android",
+        "https://github.com/sudu-mahaththaya/kdmusic"
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is KD Music for Android free?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. KD Music is completely free and open source under the GPL-3.0 license, with no ads and no analytics or tracking." }
+        },
+        {
+          "@type": "Question",
+          "name": "Do I need a YouTube Music account?",
+          "acceptedAnswer": { "@type": "Answer", "text": "No. KD Music works signed-out: search, stream, download and listen together without any account. Sign-in for your personal library (liked songs, playlists) is on the roadmap." }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I install KD Music on Android?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Download the APK for your phone's architecture from GitHub Releases and open it to install (allow installs from your browser/file manager when prompted). Updates install cleanly over previous versions." }
+        },
+        {
+          "@type": "Question",
+          "name": "Which Android versions and phones are supported?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Any phone running Android 8.0 (API level 26) or newer. Per-architecture builds (arm64, armeabi-v7a, x86_64) keep the download around 13 MB; most modern phones use arm64." }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I listen together with friends?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Host a Jam room with a 6-letter code or join one: shared queue and playback stay in sync, with room chat and King/Queen roles. Rooms are compatible with the desktop KD Music app." }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I download songs for offline listening?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Open a song's options menu and tap Download to save it on your phone; downloads play offline from the Downloads tab." }
+        }
+      ]
+    }
+  ]
+}
+</script>
+
+<style>
+  :root {
+    --bg: #F6F7FA;
+    --card: #FFFFFF;
+    --card-light: #EBEEF3;
+    --ink: #171A21;
+    --dim: #5F6774;
+    --faint: #646E7E;
+    --blue: #2563EB;
+    --sky: #0369A1;
+    --pink: #CC1F6B;
+    --divider: #E2E6EE;
+    --radius: 20px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 17px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  .skip {
+    position: absolute; left: -9999px; top: 0;
+    background: var(--ink); color: #fff; padding: 10px 18px; z-index: 10;
+    border-radius: 0 0 12px 0;
+  }
+  .skip:focus { left: 0; }
+  a { color: var(--blue); }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; border-radius: 6px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+
+  header.site-header {
+    position: sticky; top: 0; z-index: 5;
+    background: rgba(255,255,255,.92);
+    border-bottom: 1px solid var(--divider);
+    backdrop-filter: blur(8px);
+  }
+  .header-inner { display: flex; align-items: center; gap: 12px; padding: 14px 0; }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
+  .brand img { width: 34px; height: 34px; }
+  .brand .wordmark { font-weight: 800; letter-spacing: .12em; font-size: 16px; line-height: 1.15; }
+  .brand .sub { display: block; font-size: 12px; font-weight: 500; letter-spacing: normal; color: var(--dim); }
+  nav.main-nav { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }
+  nav.main-nav a {
+    color: var(--dim); text-decoration: none; font-size: 15px; font-weight: 600;
+    padding: 8px 12px; border-radius: 999px;
+  }
+  nav.main-nav a:hover { color: var(--ink); background: var(--card-light); }
+
+  .hero { padding: 56px 0 40px; overflow: hidden; }
+  .hero-grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 48px; align-items: center; }
+  .eyebrow { color: var(--pink); font-weight: 700; font-size: 13px; letter-spacing: .18em; text-transform: uppercase; margin: 0 0 14px; }
+  h1 { font-size: clamp(34px, 5.2vw, 56px); line-height: 1.08; margin: 0 0 18px; letter-spacing: -0.01em; }
+  h1 .grad {
+    background: linear-gradient(92deg, var(--sky), var(--blue) 45%, var(--pink));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .lede { font-size: clamp(17px, 2vw, 20px); color: var(--dim); margin: 0 0 28px; max-width: 34em; }
+  .cta-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 14px 24px; border-radius: 999px; font-weight: 700; font-size: 16px;
+    text-decoration: none; border: 1px solid transparent;
+  }
+  .btn-primary { background: var(--blue); color: #fff; }
+  .btn-primary:hover { background: #1D4ED8; }
+  .btn-ghost { background: var(--card); color: var(--ink); border-color: var(--divider); }
+  .btn-ghost:hover { border-color: var(--faint); }
+  .cta-note { font-size: 14px; color: var(--faint); margin-top: 12px; }
+  .hero-visual { position: relative; display: flex; justify-content: center; }
+  .hero-visual::before {
+    content: ""; position: absolute; inset: 8% -4% -4% -4%;
+    background:
+      radial-gradient(420px 420px at 30% 20%, rgba(3,105,161,.14), transparent 70%),
+      radial-gradient(460px 460px at 75% 80%, rgba(204,31,107,.12), transparent 70%);
+    pointer-events: none;
+  }
+  .hero-visual figure { margin: 0; position: relative; }
+  .hero-visual img {
+    width: min(300px, 72vw); height: auto; display: block;
+    border-radius: 28px; border: 1px solid var(--divider);
+    box-shadow: 0 24px 60px rgba(23,26,33,.16);
+  }
+  .hero-visual figcaption { text-align: center; color: var(--dim); font-size: 14px; margin-top: 12px; }
+
+  section { padding: 44px 0; }
+  h2 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.2; margin: 0 0 10px; }
+  .section-lede { color: var(--dim); margin: 0 0 28px; max-width: 42em; }
+  .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .feature {
+    background: var(--card); border: 1px solid var(--divider); border-radius: var(--radius);
+    padding: 22px; 
+  }
+  .feature h3 { margin: 0 0 8px; font-size: 18px; }
+  .feature p { margin: 0; color: var(--dim); font-size: 15.5px; }
+  .feature .icon { font-size: 24px; line-height: 1; display: block; margin-bottom: 12px; }
+
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; }
+  .shots figure { margin: 0; text-align: center; }
+  .shots img {
+    width: 100%; max-width: 260px; height: auto; border-radius: 22px;
+    border: 1px solid var(--divider); box-shadow: 0 14px 36px rgba(23,26,33,.12);
+    background: var(--card-light);
+  }
+  .shots figcaption { color: var(--dim); font-size: 14.5px; margin-top: 10px; }
+
+  .panel {
+    background: var(--card); border: 1px solid var(--divider); border-radius: calc(var(--radius) + 8px);
+    padding: clamp(22px, 4vw, 40px);
+  }
+  .steps { margin: 0; padding-left: 22px; }
+  .steps li { margin-bottom: 12px; }
+  .steps li:last-child { margin-bottom: 0; }
+  code, pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .92em;
+  }
+  pre {
+    background: var(--ink); color: #F2F0F5; border-radius: 14px;
+    padding: 16px 18px; overflow-x: auto; margin: 18px 0 0;
+  }
+  pre code { font-size: 14px; }
+
+  .faq details {
+    background: var(--card); border: 1px solid var(--divider); border-radius: 16px;
+    padding: 4px 20px; margin-bottom: 12px;
+  }
+  .faq summary { cursor: pointer; font-weight: 700; padding: 14px 0; font-size: 16.5px; }
+  .faq details p { margin: 0 0 16px; color: var(--dim); }
+
+  footer.site-footer {
+    border-top: 1px solid var(--divider); padding: 36px 0 48px; margin-top: 24px;
+    color: var(--dim); font-size: 14.5px;
+  }
+  .footer-links { display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 14px; }
+  .footer-links a { color: var(--dim); font-weight: 600; text-decoration: none; }
+  .footer-links a:hover { color: var(--ink); }
+
+  @media (max-width: 820px) {
+    .hero-grid { grid-template-columns: 1fr; gap: 36px; }
+    .hero { padding-top: 36px; }
+    nav.main-nav a { padding: 8px 9px; font-size: 14px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="./" aria-label="KD Music for Android — home">
+      <img src="favicon.svg" alt="" width="34" height="34">
+      <span class="wordmark">KD MUSIC<span class="sub">YT Music</span></span>
+    </a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="#features">Features</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#jam">Listen Together</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="hero wrap">
+    <div class="hero-grid">
+      <div>
+        <p class="eyebrow">Free &middot; Open source &middot; No account needed</p>
+        <h1>YouTube Music, played <span class="grad">beautifully</span> on Android</h1>
+        <p class="lede"><strong>KD Music</strong> is a native Android player for YouTube Music with offline downloads, time-synced lyrics, background playback and shared <strong>Listen Together (Jam)</strong> rooms &mdash; built on a fast Rust core. No ads, no tracking, no sign-in required.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/sudu-mahaththaya/kdmusic-android/releases/latest/download/kdmusic-android-arm64-v8a.apk">Download APK (arm64)</a>
+          <a class="btn btn-ghost" href="https://github.com/sudu-mahaththaya/kdmusic-android">View source on GitHub</a>
+        </div>
+        <p class="cta-note">Version 0.6.2 &middot; Android 8.0+ &middot; about 13 MB &middot; GPL-3.0 &middot; <a href="https://github.com/sudu-mahaththaya/kdmusic-android/releases">All builds &amp; architectures</a></p>
+      </div>
+      <div class="hero-visual">
+        <figure>
+          <img src="images/player.jpg" alt="KD Music Android player screen with album artwork inside a glowing triangle prism, transport controls and queue" width="540" height="1170" fetchpriority="high">
+          <figcaption>Now playing &mdash; triangle-prism player with queue</figcaption>
+        </figure>
+      </div>
+    </div>
+  </div>
+
+  <section id="features" class="wrap" aria-labelledby="features-heading">
+    <h2 id="features-heading">Everything a music player should do</h2>
+    <p class="section-lede">A full YouTube Music client in your pocket &mdash; home feed, search and your favourite shelves, without the bloat of a general-purpose browser app.</p>
+    <div class="feature-grid">
+      <article class="feature">
+        <span class="icon" aria-hidden="true">&#9654;</span>
+        <h3>Native streaming playback</h3>
+        <p>Home feed, charts, moods and genres, search filters (Songs, Albums, Playlists, Artists), radio, shuffle/repeat and queue tools &mdash; all streamed natively with lockscreen controls.</p>
+      </article>
+      <article class="feature">
+        <span class="icon" aria-hidden="true">&#11015;</span>
+        <h3>Offline downloads</h3>
+        <p>Save any song from its options menu and play it offline from the Downloads tab. Files stay in app-private storage &mdash; no file-manager clutter.</p>
+      </article>
+      <article class="feature">
+        <span class="icon" aria-hidden="true">&#119070;</span>
+        <h3>Time-synced lyrics</h3>
+        <p>LRCLib synced lyrics highlight line-by-line with auto-follow (pause it by scrolling, it resumes after a few seconds), falling back to plain lyrics when timing isn&rsquo;t available.</p>
+      </article>
+      <article class="feature">
+        <span class="icon" aria-hidden="true">&#9789;</span>
+        <h3>Background &amp; lockscreen playback</h3>
+        <p>A foreground media service keeps music playing with the screen off, with play/pause/skip on the lockscreen and media notification. Speed control, sleep timer and A&ndash;B loop included.</p>
+      </article>
+      <article class="feature">
+        <span class="icon" aria-hidden="true">&#128100;</span>
+        <h3>No account needed</h3>
+        <p>Everything above works signed-out. Open a YouTube Music link from your browser and it lands right in the app via deep links.</p>
+      </article>
+      <article class="feature">
+        <span class="icon" aria-hidden="true">&#128272;</span>
+        <h3>Private by design</h3>
+        <p>No analytics, no ads, no tracking. Only a handful of permissions: internet, media playback notification and wakelock. The Rust core is shared with the desktop app and fully open source.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="screenshots" class="wrap" aria-labelledby="screenshots-heading">
+    <h2 id="screenshots-heading">Screenshots</h2>
+    <p class="section-lede">The light Trigon design: glassy surfaces, circular artwork and the signature triangle-prism player.</p>
+    <div class="shots">
+      <figure>
+        <img src="images/home.jpg" alt="KD Music home screen with Jump back in cards, Charts shelf, mood and genre chips, and bottom navigation" width="540" height="1170" loading="lazy" decoding="async">
+        <figcaption>Home &mdash; picks, charts, moods &amp; genres</figcaption>
+      </figure>
+      <figure>
+        <img src="images/player.jpg" alt="KD Music now-playing screen with circular artwork inside a gradient triangle, controls above the progress bar" width="540" height="1170" loading="lazy" decoding="async">
+        <figcaption>Now playing &mdash; prism player &amp; queue</figcaption>
+      </figure>
+      <figure>
+        <img src="images/lyrics.jpg" alt="KD Music synced lyrics view with the current line highlighted in bold while the song plays" width="540" height="1170" loading="lazy" decoding="async">
+        <figcaption>Synced lyrics with auto-follow</figcaption>
+      </figure>
+      <figure>
+        <img src="images/jam.jpg" alt="KD Music Jam host screen showing room code 4W2JAV, guest settings, people list and room chat" width="540" height="1170" loading="lazy" decoding="async">
+        <figcaption>Jam hosting &mdash; room code, controls &amp; chat</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="jam" class="wrap" aria-labelledby="jam-heading">
+    <h2 id="jam-heading">Listen Together (Jam)</h2>
+    <p class="section-lede">Host a room with a 6-letter code or join a friend&rsquo;s &mdash; everyone hears the same song at the same moment, with a shared queue and room chat. The host is the King &#128081;; with one tap they crown a Queen &#128151;. Rooms are byte-compatible with the desktop KD Music app, so phone and computer can jam together.</p>
+    <div class="panel">
+      <ol class="steps">
+        <li><strong>Host:</strong> open the Jam tab, enter your name, tap <em>Host room</em> and share the code.</li>
+        <li><strong>Join:</strong> open the Jam tab, enter the code and your name, tap <em>Join room</em>.</li>
+        <li><strong>Play:</strong> add songs from any track menu (&ldquo;Add to Jam&rdquo;), chat, and let the host steer playback &mdash; or allow guests to control it from the host switches.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="install" class="wrap" aria-labelledby="install-heading">
+    <h2 id="install-heading">Install</h2>
+    <p class="section-lede">KD Music is a lightweight side-load APK (about 13 MB per architecture), signed with a stable key so updates install cleanly over previous versions.</p>
+    <div class="panel">
+      <ol class="steps">
+        <li>Download the build for your phone from <a href="https://github.com/sudu-mahaththaya/kdmusic-android/releases">GitHub Releases</a> &mdash; most phones use the <strong>arm64-v8a</strong> build linked at the top of this page.</li>
+        <li>Open the downloaded APK and allow installs from your browser or file manager when Android asks.</li>
+        <li>Launch KD Music and press play &mdash; no account, no setup.</li>
+      </ol>
+      <p>Prefer building from source? You need the Android SDK/NDK, JDK 17, Gradle 8.9+ and Rust targets for Android, then:</p>
+      <pre><code>git clone https://github.com/sudu-mahaththaya/kdmusic-android.git
+cd kdmusic-android
+./build-apk.sh
+adb install -r dist/kdmusic-android.apk</code></pre>
+    </div>
+  </section>
+
+  <section id="faq" class="wrap faq" aria-labelledby="faq-heading">
+    <h2 id="faq-heading">Frequently asked questions</h2>
+    <p class="section-lede">Quick answers about KD Music for Android.</p>
+    <details>
+      <summary>Is KD Music for Android free?</summary>
+      <p>Yes. KD Music is completely free and open source under the GPL-3.0 license, with no ads and no analytics or tracking.</p>
+    </details>
+    <details>
+      <summary>Do I need a YouTube Music account?</summary>
+      <p>No. KD Music works signed-out: search, stream, download and listen together without any account. Sign-in for your personal library (liked songs, playlists) is on the roadmap.</p>
+    </details>
+    <details>
+      <summary>How do I install KD Music on Android?</summary>
+      <p>Download the APK for your phone&rsquo;s architecture from GitHub Releases and open it to install (allow installs from your browser/file manager when prompted). Updates install cleanly over previous versions.</p>
+    </details>
+    <details>
+      <summary>Which Android versions and phones are supported?</summary>
+      <p>Any phone running Android 8.0 (API level 26) or newer. Per-architecture builds (arm64, armeabi-v7a, x86_64) keep the download around 13 MB; most modern phones use arm64.</p>
+    </details>
+    <details>
+      <summary>Can I listen together with friends?</summary>
+      <p>Yes. Host a Jam room with a 6-letter code or join one: shared queue and playback stay in sync, with room chat and King/Queen roles. Rooms are compatible with the desktop KD Music app.</p>
+    </details>
+    <details>
+      <summary>Can I download songs for offline listening?</summary>
+      <p>Yes. Open a song&rsquo;s options menu and tap Download to save it on your phone; downloads play offline from the Downloads tab.</p>
+    </details>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <nav class="footer-links" aria-label="Footer navigation">
+      <a href="https://github.com/sudu-mahaththaya/kdmusic-android">GitHub repository</a>
+      <a href="https://github.com/sudu-mahaththaya/kdmusic-android/releases">Download APK</a>
+      <a href="https://github.com/sudu-mahaththaya/kdmusic">Desktop KD Music</a>
+      <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0 license</a>
+    </nav>
+    <p>KD Music for Android &mdash; a native YouTube Music player built on a Rust core + Jetpack Compose. Not affiliated with YouTube or Google. Screenshots from a Galaxy A16 5G.</p>
+  </div>
+</footer>
+</body>
+</html>

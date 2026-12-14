@@ -24,6 +24,8 @@ adb install -r dist/kdmusic-android.apk
 cargo test --manifest-path kdcore/Cargo.toml   # Rust core tests
 ```
 
+**Website:** https://sudu-mahaththaya.github.io/kdmusic-android/ — features, screenshots, install guide and FAQ.
+
 ## Features (v0.6.0)
 
 - Home cards + quick picks, Explore moods/genres (upstream `moods()` ports)
